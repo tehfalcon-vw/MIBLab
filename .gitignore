@@ -1,0 +1,29 @@
+# Keep all local data, reports, guest binaries and dumps out of version control.
+# New source paths require an explicit entry here.
+/*
+!/.gitignore
+!/README.md
+!/BOOT.md
+!/RUNTIME.md
+!/miblab
+!/miblab.py
+!/boot.py
+!/catalog.py
+!/display.py
+!/formats.py
+!/storage.py
+!/uart.c
+!/test_display.py
+!/test_miblab.py
+!/test_render.py
+!/test_storage.py
+!/guest/
+/guest/*
+!/guest/pixmap.c
+!/guest/screen_probe.c
+!/guest/hmi.sh
+!/guest/storage.sh
+!/guest/display.sh
+!/examples/
+/examples/*
+!/examples/inspect.sh
