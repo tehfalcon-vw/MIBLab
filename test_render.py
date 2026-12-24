@@ -50,6 +50,18 @@ int main(void) {
 """
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp)/'blit'
-            subprocess.run(['cc','-std=c11','-I',str(Path(__file__).parent/'guest'),
+            subprocess.run(['cc','-std=c11','-I',str(Path(__file__).parent/'shims'/'guest'),
                             '-x','c','-','-o',exe],input=source,text=True,check=True)
             subprocess.run([exe],check=True)
+
+class DomainStatusTests(unittest.TestCase):
+    def test_late_registration(self):
+        from display import startup
+        log = ('DomainManager.setNotification EARLY_APPS: FULLY_OPERABLE\n'
+               'DomainManager.setNotification ROOT: LIMITED\n'
+               'DomainManager TUNER is still waiting for interface: DSITUNER')
+        self.assertEqual(startup(log)['ready'], ['EARLY_APPS'])
+
+    def test_interleaved_jdsi(self):
+        from display import startup
+        self.assertEqual(startup('Update Power State: POWERSTATE_ONJDSI INFO x')['power_states'], ['POWERSTATE_ON'])

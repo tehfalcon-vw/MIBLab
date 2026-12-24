@@ -1,0 +1,9 @@
+profile,payloads,members,elf,arm,unparsed,scripts,libraries,candidate,unseen,interpreters
+Audi-3345-50,2,5554,962,962,0,542,187,164,23,/usr/lib/ldqnx.so.2
+Audi-3345-70,2,5556,962,962,0,542,187,164,23,/usr/lib/ldqnx.so.2
+Delphi-0867-Nav,2,2256,479,479,0,7,118,113,5,/usr/lib/ldqnx.so.2
+Delphi-0867-Plus,2,1980,441,441,0,6,109,106,3,/usr/lib/ldqnx.so.2
+TS-0478-Nav,66,2045,343,343,0,10,92,80,12,/usr/lib/ldqnx.so.2
+TS-0478-Plus,55,1967,335,335,0,10,86,74,12,/usr/lib/ldqnx.so.2
+VW-3659-50,2,3796,969,969,0,531,187,166,21,/usr/lib/ldqnx.so.2
+VW-3659-70,2,3898,969,969,0,531,187,166,21,/usr/lib/ldqnx.so.2

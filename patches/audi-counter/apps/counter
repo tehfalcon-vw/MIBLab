@@ -1,0 +1,8 @@
+#!/bin/ksh
+set -e
+file=/mnt/persist/apps/boots
+count=0
+if test -f "$file"; then read count <"$file"; fi
+count=$((count+1))
+echo "$count" >"$file"
+echo "MIBLAB-APP-BOOT:$count"

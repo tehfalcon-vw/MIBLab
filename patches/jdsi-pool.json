@@ -1,0 +1,8 @@
+{
+  "target": "/extbin/apps/hmi/HMI/runHMI.sh",
+  "before": "-DJDSI_THREAD_POOL_NUM_THREADS=3",
+  "after": "-DJDSI_THREAD_POOL_NUM_THREADS=4",
+  "observe": "JDSI PoolThreadCount: ",
+  "baseline": "3",
+  "patched": "4"
+}

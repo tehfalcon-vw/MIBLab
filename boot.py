@@ -1,4 +1,5 @@
 """Bounded offline boots of the two known Delphi P0867D STDB images."""
+from shims import host_tools
 from pathlib import Path
 import hashlib
 import json
@@ -15,8 +16,12 @@ HERE=Path(__file__).resolve().parent
 WORK=HERE/'work'/'delphi-boots'
 if HERE.parent.name=='outputs' and (HERE.parent.parent/'work'/'delphi-boots').is_dir():
     WORK=HERE.parent.parent/'work'/'delphi-boots'
-ARCHIVE=Path.home()/'Downloads'/'MST2_US_VW_P0867D_MU0867.7z'
-QEMU='/opt/homebrew/bin/qemu-system-arm'
+if os.getenv('MIBLAB_DESKTOP_WORK'):
+    WORK=Path(os.environ['MIBLAB_DESKTOP_WORK'])/'delphi-boots'
+ARCHIVE=host_tools.firmware('MST2_US_VW_P0867D_MU0867.7z')
+if (HERE/'firmware'/ARCHIVE.name).is_file():
+    ARCHIVE=HERE/'firmware'/ARCHIVE.name
+QEMU=host_tools.qemu
 VARIANTS={
     'plus': ('STD2Plus_NAR_VW/AP_ZR_BASE4',2048,
              '60576c2fb8fa01d472beb576830389708c094c6b922f66db81812f4f2b5685c8'),
@@ -57,10 +62,27 @@ def guest_command(image, command):
     return bytes(copy)
 
 
-def compile_plugin(directory,display=False):
+def compile_plugin(directory,display=False,rcc=False,mmx=False,*,gl=False,audi=False):
+    from shims import profile
+    if host_tools.bundled:
+        import shutil
+        name='audi' if audi else 'vw' if mmx else 'delphi' if display else 'ts'
+        shutil.copyfile(host_tools.resources/'Plugins'/(name+'.dylib'),directory/'uart.dylib')
+        return
     flags=sp.check_output(['/opt/homebrew/bin/pkg-config','--cflags','glib-2.0'],text=True).split()
+    gl=gl or (display and profile.software_gl())
+    flags.append(f'-DLAB_AUDI={int(audi)}')
+    if gl:
+        default='/Applications/Arduino IDE.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Libraries'
+        angle=Path(os.getenv('MIBLAB_ANGLE',default)).resolve()
+        for library in ('libEGL.dylib','libGLESv2.dylib','libvk_swiftshader.dylib','vk_swiftshader_icd.json'):
+            if not (angle/library).is_file():
+                raise SystemExit(f'Cannot find {angle/library}. Set MIBLAB_ANGLE to the local ANGLE library directory.')
+        from shims.gl import live
+        flags.append(f'-DLAB_LIVE={int(live.enabled())}')
+        flags.append('-DLAB_ANGLE='+json.dumps(str(angle)))
     sp.run(['/usr/bin/clang','-O2','-dynamiclib','-undefined','dynamic_lookup',
-            '-I/opt/homebrew/opt/qemu/include',*flags,f'-DLAB_LCD={int(display)}',str(HERE/'uart.c'),
+            '-I/opt/homebrew/opt/qemu/include',*flags,f'-DLAB_GL={int(gl)}',f'-DLAB_GL_ONLY={int(gl and not display and not mmx)}',f'-DLAB_MMX={int(mmx)}',f'-DLAB_RCC={int(rcc)}',f'-DLAB_LCD={int(display)}',str(HERE/'shims'/'uart.c'),
             '-o',str(directory/'uart.dylib')],check=True)
 
 
@@ -69,7 +91,7 @@ def load(variant, directory):
     cache=WORK/(variant+'.data')
     if not cache.exists():
         member=prefix+'/STDB/1/default/STDB.bin'
-        data=sp.check_output(['/opt/homebrew/bin/7zz','x','-so',str(ARCHIVE),member])
+        data=sp.check_output([host_tools.seven,'x','-so',str(ARCHIVE),member])
         if digest(data)!=expected:
             raise ValueError('Unexpected Delphi boot container')
         temp=directory/'verified.data'
@@ -85,11 +107,27 @@ def load(variant, directory):
     return data[512:512+size],ram,entry,base
 
 
-def boot(variant,mode,script=None,disk=None,display=False):
+def boot(variant,mode,script=None,disk=None,display=False,*,overlay=None,result=None,prepared=None,profile_name=None,install=None):
     from miblab import check_network
     check_network()
     WORK.mkdir(parents=True,exist_ok=True,mode=0o700)
-    result=Path(tempfile.mkdtemp(dir=WORK,prefix=variant+'-'+mode+'-'))
+    result=result or Path(tempfile.mkdtemp(dir=WORK,prefix=variant+'-'+mode+'-'))
+    from shims.profile import ledger,live,software_gl
+    from shims.audi_disk import vw_disk
+    fs=vw_disk('delphi',variant,profile_name,install)
+    changes=ledger(variant,mode,display,REGISTERS)
+    if display and live():
+        changes['shims'].append(dict(target='/proc/boot/live.sh and /ifs1/TouchBridge.class',reason='Hold MENU via keysim for Service mode. Supply absent post-startup and test mode flags 1681 and 1701 on request so the HMI can open Testmode.'))
+        changes['shims'].append(dict(target='/ifs1/GemStore.class', reason='Route selected GEM EngineeringInfoService integer preferences to /mnt/persist/var/fw/gem because the remote DSI providers are missing. Use volatile memory without a profile. Forward other requests to the original provider.'))
+        from shims import swdl
+        swdl.save(result)
+        changes['shims'].extend(dict(target=k,reason=v) for k,v in swdl.vehicle_ledger('/ifs1/').items())
+        changes['shims'].append(dict(target='/ifs1/SwdlPreview.class, TouchBridge and DiagnosticBridge', reason=swdl.STD))
+        changes['shims'].append(dict(target='/extbin/apps/GEM/MIBLab_SWDL.esd and /labmedia', reason=swdl.LEDGER))
+        changes['shims'].append(dict(target='/ifs1/DelphiVehicle.class',reason='Supply absent DSICarTimeUnitsLanguage unit master options and restore saved local unit preferences in the OEM Units screen.'))
+    if fs:
+        changes['shims'].append(dict(target='/labfs and devb-ram',reason='Mount profile QNX4 on /mnt/persist at 0x70000000. Run app hooks and sync and unmount using labclose because the shell lacks these utilities.'))
+    (result/'shims.json').write_text(json.dumps(changes,indent=2))
     runtime=mode in ('j9','hmi')
     if disk and (not runtime or not re.fullmatch('[A-Za-z0-9_-]{1,48}',disk)):
         raise SystemExit('Use a simple disk name with j9 or hmi')
@@ -107,7 +145,16 @@ def boot(variant,mode,script=None,disk=None,display=False):
         original=digest(image)
         if runtime:
             from storage import build
-            image=build(image,variant,mode,directory,resume,display)
+            if prepared is not None and (not display or disk):
+                raise ValueError('Reusable base requires disposable display mode')
+            if prepared:
+                if prepared['stock']!=original: raise ValueError('Stock changed during cycle')
+                image=bytearray(prepared['base'])
+                (directory/'images.raw').write_bytes(prepared['assets'])
+            else:
+                image=build(image,variant,mode,directory,resume,display,fs)
+                if prepared is not None:
+                    prepared.update(stock=original,base=bytes(image),assets=(directory/'images.raw').read_bytes())
         elif mode=='probe':
             image=guest_command(image,b'echo MIBLAB-BEGIN; uname -a; echo $KSH_VERSION; pidin ar; echo MIBLAB-END')
         elif mode=='script':
@@ -115,6 +162,10 @@ def boot(variant,mode,script=None,disk=None,display=False):
             if not snippet.strip() or len(snippet)>140:
                 raise ValueError('Supply 1 to 140 bytes of guest shell text')
             image=guest_command(image,b'echo MIBLAB-BEGIN\n'+snippet+b'\necho MIBLAB-END:$?')
+        if overlay:
+            if not display or disk:
+                raise ValueError('Patches require a disposable display guest')
+            overlay(image,result)
         (directory/'image.bin').write_bytes(image)
         # Minimal exception vectors. Monitor calls return immediately without a service.
         vectors=[0xeafffffe]*8
@@ -124,12 +175,15 @@ def boot(variant,mode,script=None,disk=None,display=False):
         cmd=[QEMU,'-M',f'virt,secure=on,virtualization=on,gic-version={2 if runtime else 3}',
              '-cpu','cortex-a15','-accel','tcg','-m',str(ram),'-smp','1',
              '-nodefaults','-no-user-config','-nic','none','-display','none',
-             '-monitor','stdio' if drive or display else 'none','-serial','none','-no-reboot','-bios','rom.bin',
+             '-monitor','stdio' if (drive or display) and not fs else 'none','-serial','none','-no-reboot','-bios','rom.bin',
              '-plugin','./uart.dylib',
              '-device',f'loader,file=image.bin,addr={base:#x},force-raw=on',
              '-device',f'loader,addr={entry:#x},cpu-num=0',
              '-d','in_asm','-dfilter','0x88000000+0x800000,0xfe000000+0x1000000,0x100000+0x2000000',
              '-D','trace.log']
+        if host_tools.bundled and display and live():
+            # Keep the three boot evidence pages without tracing J9.
+            cmd[cmd.index('-dfilter')+1]='0x88000000+0x1000,0xfe05b000+0x1000,0x104000+0x1000'
         if display:
             # Synthetic DSS PLL status to let the Jacinto driver pass its first wait.
             cmd+=["-device","loader,addr=0x58004304,data=0x7ff,data-len=4"]
@@ -140,22 +194,39 @@ def boot(variant,mode,script=None,disk=None,display=False):
         if resume:
             (directory/'saved.raw').write_bytes(drive.read_bytes())
             cmd+=['-device','loader,file=saved.raw,addr=0x60000000,force-raw=on']
+        if fs: fs.configure(cmd)
+        if display and live(): swdl.attach(cmd,result)
         check_network()
         with (result/'qemu.log').open('wb') as log:
-            proc=sp.Popen(cmd,cwd=directory,stdin=sp.PIPE if drive or display else sp.DEVNULL,stdout=log,stderr=log)
+            proc=sp.Popen(cmd,cwd=directory,stdin=sp.PIPE if drive or display else sp.DEVNULL,stdout=sp.PIPE if fs else log,stderr=log,bufsize=0,start_new_session=bool(fs))
+            if fs: fs.monitor(live())
             try:
-                until=time.monotonic()+(95 if display else 20 if mode=='hmi' else 10 if runtime else 5)
+                until=time.monotonic()+((float("inf") if host_tools.bundled else 1800) if display and live() else 240 if display else 20 if mode=='hmi' else 10 if runtime else 5)
                 data=b''
+                published=None
+                if display and software_gl():
+                    from shims.gl.capture import Checkpoints
+                    checkpoints=Checkpoints(result,directory,variant)
+                started=time.monotonic()
                 while time.monotonic()<until and proc.poll() is None:
+                    if host_tools.session_expired(result,started): break
+                    if fs and live(): fs.poll_close(result,until)
                     time.sleep(.05)
+                    if display and live():
+                        from shims.gl.capture import publish
+                        published=publish(result,published)
                     path=directory/'uart.log'
                     data=path.read_bytes() if path.exists() else b''
+                    if display and software_gl():
+                        checkpoints.update(data)
+                    if fs and (b'LABFS-FAILED' in data or b'LABFS-ERROR:' in data): break
                     if (runtime and b'MIBLAB-END' in data) or (not runtime and b'flash devices' in data and (mode=='stock' or b'MIBLAB-END' in data)):
                         time.sleep(.15)
+                        if fs and b'LABFS-CLOSED' in data: fs.checkpoint(proc,directory,capture=True)
                         break
             finally:
                 if proc.poll() is None:
-                    if (drive or display) and b'READ:MIBLAB' in data and b'MIBLAB-END' in data:
+                    if not fs and (drive or display) and b'READ:MIBLAB' in data and b'MIBLAB-END' in data:
                         commands=['stop']
                         if drive:
                             commands.append('pmemsave 0x60000000 0x1000000 disk.raw')
@@ -170,6 +241,7 @@ def boot(variant,mode,script=None,disk=None,display=False):
                     except sp.TimeoutExpired:
                         proc.kill()
                         proc.wait()
+                if fs: fs.finish(proc)
         snapshot=directory/'disk.raw'
         if drive and snapshot.exists() and snapshot.stat().st_size==16*1024*1024:
             raw=snapshot.read_bytes()
@@ -236,10 +308,22 @@ def boot(variant,mode,script=None,disk=None,display=False):
     summary=dict(disk=disk,resumed=resume,display_test=display,variant=variant,mode=mode,original_sha256=original,guest_sha256=digest(image),
                  network_tests='denied',qemu=sp.check_output([QEMU,'--version'],text=True).splitlines()[0],
                  evidence=evidence)
+    if fs:
+        evidence["checkpoint"]=fs.saved
+        summary["filesystem"]=fs.report()
     if display:
         summary['services']=services
+        from shims import profile
+        if profile.software_gl():
+            from shims.gl.capture import collect, verify
+            swaps=collect(result,compact=True)
+            summary['gles']=swaps
+            calls=(result/'calls.log').read_text(errors='replace')
+            summary['visual']=verify(swaps,calls,uart,variant)
+            evidence['swap_capture']=bool(swaps)
+            print('GL captures',len(swaps),'nonuniform',sum(not f['uniform'] for f in swaps))
         summary['display']=dict(buffers=frames,empty_window_list='windows = (none)' in text,
-                                hmi_rendering_verified=False)
+                                hmi_rendering_verified=summary.get('visual',{}).get('menu_verified',False))
     (result/'summary.json').write_text(json.dumps(summary,indent=2)+'\n')
     (result/'console.txt').write_text(text)
     if runtime:
@@ -250,6 +334,6 @@ def boot(variant,mode,script=None,disk=None,display=False):
         print(text[:2500])
     print(evidence)
     if display:
-        print('VW HMI unverified. Empty window list observed:',summary['display']['empty_window_list'],
+        print('Verified VW menu:',summary['display']['hmi_rendering_verified'],'Empty Screen window list:',summary['display']['empty_window_list'],
               'All-zero buffers:',sum(f['all_zero'] for f in frames),'of',len(frames))
     return int(not all(evidence.values()))

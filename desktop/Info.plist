@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundleName</key><string>MIBLab</string>
+<key>CFBundleIdentifier</key><string>local.miblab.desktop</string>
+<key>CFBundleExecutable</key><string>MIBLab</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleShortVersionString</key><string>1.3</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSRemovableVolumesUsageDescription</key><string>Read package inventories and save optional MIBLab QNX4 disks on the SD cards and USB drives you choose.</string>
+</dict></plist>

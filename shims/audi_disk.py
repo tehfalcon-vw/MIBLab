@@ -1,0 +1,202 @@
+"""An isolated firmware profile owns an entire QNX4 device, including its partition table."""
+from shims import removable
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import select
+import struct
+import time
+
+# MMX RAM ends at 0xa0000000. K3345 app.img occupies 1466304 sectors after it.
+ADDRESS = 0xd0000000
+SECTORS = 131072
+SIZE = SECTORS * 512
+
+
+def validate(path):
+    with path.open('rb') as f:
+        mbr = f.read(512)
+    if (path.stat().st_size != SIZE or mbr[510:] != b'\x55\xaa' or mbr[498] != 77
+            or struct.unpack_from('<II', mbr, 502) != (1, SECTORS - 1)):
+        raise ValueError(f'Invalid profile QNX4 disk {path}. Refusing to reformat.')
+
+
+def payload(source):
+    """Stage explicit files only. No host path is passed to the guest."""
+    commands = [b'set -e']
+    if source:
+        root = Path(source)
+        if root.is_symlink() or not root.is_dir():
+            raise ValueError('Expected an installation directory')
+        total = 0
+        files = 0
+        for p in sorted(root.rglob('*')):
+            rel = p.relative_to(root)
+            if (p.is_symlink() or rel.parts[0] not in ('apps','startup.d','shutdown.d')
+                    or not all(re.fullmatch('[A-Za-z0-9_][A-Za-z0-9_.+-]*', k) for k in rel.parts)):
+                raise ValueError(f'Unsupported install path {rel}')
+            dest = '/mnt/persist/' + str(rel)
+            if p.is_dir():
+                commands.append(f'mkdir -p {dest}'.encode())
+                continue
+            if not p.is_file():
+                raise ValueError(f'Expected regular file {rel}')
+            total += p.stat().st_size
+            files += 1
+            if total > SIZE or files > 1024:
+                raise ValueError('Installation exceeds the profile disk or staging directory')
+            stage = f'labfs/file{files}'
+            yield stage, p.read_bytes(), ''
+            mode = '755' if p.stat().st_mode & 0o111 else '644'
+            commands.extend([f'cp /{stage} {dest}'.encode(), f'chmod {mode} {dest}'.encode()])
+        if not files:
+            raise ValueError('Empty installation')
+    yield 'labfs/install.sh', b'\n'.join(commands)+b'\n', ''
+
+
+class Disk:
+    def __init__(self, profile, source, platform='audi'):
+        self.profile=profile
+        self.platform=platform
+        self.address={'harman':0xf6000000,'delphi':0x70000000,'technisat':0x48000000}.get(platform,ADDRESS)
+        self.path = profile.path.with_suffix('.qnx4')
+        self.resume = self.path.exists()
+        if self.resume:
+            validate(self.path)
+        self.files = tuple(payload(source))
+        self.saved = False
+        self.cards = tuple(removable.slots.values())
+
+    def configure(self, cmd):
+        cmd.extend(['-qmp','stdio'])
+        for card in self.cards:
+            if card.before:
+                path = str(card.path).replace(',',',,')
+                cmd.extend(['-device', f'loader,file={path},addr={card.address(self.address):#x},force-raw=on'])
+        if self.resume:
+            path = str(self.path.resolve()).replace(',',',,')
+            cmd.extend(['-device', f'loader,file={path},addr={self.address:#x},force-raw=on'])
+
+    def monitor(self, interactive):
+        self.closing = self.requested = False
+        self.previous = None
+        if interactive:
+            def request(signum, frame):
+                if self.closing:
+                    raise KeyboardInterrupt
+                self.closing = True
+            self.previous = signal.signal(signal.SIGINT, request)
+
+    def poll_close(self, directory, deadline):
+        if self.requested or not (self.closing or time.monotonic() > deadline - 40):
+            return
+        if (directory/'live.ready').exists() and not (directory/'key.txt').exists():
+            from manual_input import send
+            try:
+                send(directory, 'quit')
+                self.requested = True
+            except FileExistsError:
+                pass
+
+    def finish(self, proc):
+        if self.previous is not None:
+            signal.signal(signal.SIGINT, self.previous)
+        proc.stdin.close()
+        proc.stdout.close()
+        self.profile.close()
+        if not self.saved:
+            print('QNX4 not saved. Inspect console.txt for disk and hook errors.', flush=True)
+
+    def report(self):
+        return dict(path=str(self.path),resumed=self.resume,saved=self.saved)
+
+    def files_vw(self):
+        for n,b,l in self.files:
+            if self.platform=='delphi' and n=='labfs/install.sh':
+                b=b'\n'.join(line for line in b.splitlines() if not line.startswith(b'chmod '))+b'\n'
+            yield n,b,l
+        for n,b,l in self.scripts():
+            if self.platform=='delphi' and n=='labfs/mount.sh':
+                b=b.replace(b'waitfor /dev/persist0t77 5',b'sleep 1\nwaitfor /dev/persist0t77 12')
+            if n=='labfs/close.sh':
+                b=b.replace(b'kill $pspid\nsleep 1\n',b'')
+                if self.platform=='delphi':
+                    b=b.split(b'sync ||')[0]+b'/labfs/labclose || { echo LABFS-FAILED; exit 1; }\necho LABFS-CLOSED\n'
+            yield n,b,l
+
+    def scripts(self):
+        opts = ',nodinit' if self.resume else ''
+        mount = f"""devb-ram blk cache=512k,delwri=0 ram capacity={SECTORS},address={self.address:#x}{opts} disk name=persist &
+waitfor /dev/persist0t77 5 || exit 1
+mount -t qnx4 /dev/persist0t77 /mnt/persist || exit 1
+mkdir -p /mnt/persist/var/fw /mnt/persist/apps /mnt/persist/startup.d /mnt/persist/shutdown.d || exit 1
+{''.join(card.mount(self.address) for card in self.cards)}/bin/ksh /labfs/install.sh || exit 1
+echo LABFS-MOUNTED
+""".encode()
+        failed = b'|| { echo LABFS-FAILED; exit 1; }'
+        yield 'labfs/mount.sh', mount.replace(b'|| exit 1',failed), ''
+        yield 'labfs/hooks.sh', b"""for file in /mnt/persist/$1.d/*.sh; do
+    test -f "$file" || continue
+    echo LABFS-HOOK:$file
+    /bin/ksh "$file" || { echo LABFS-ERROR:$file; exit 1; }
+done
+""", ''
+        unmounts = ''.join(f'umount /mnt/{c.slot} || {{ echo LABFS-FAILED; exit 1; }}\n' for c in self.cards)
+        yield 'labfs/close.sh', f"""/bin/ksh /labfs/hooks.sh shutdown || exit 1
+kill $pspid
+sleep 1
+sync || {{ echo LABFS-FAILED; exit 1; }}
+{unmounts}umount /mnt/persist || {{ echo LABFS-FAILED; exit 1; }}
+echo LABFS-CLOSED
+""".encode(), ''
+
+    def checkpoint(self, proc, folder, capture=False):
+        # QMP is a private pipe. No monitor port or shared host directory.
+        target = folder/'snapshot.raw'
+        deadline = time.monotonic()+20
+        def receive():
+            while select.select([proc.stdout],[],[],max(0,deadline-time.monotonic()))[0]:
+                line = proc.stdout.readline()
+                if not line:
+                    break
+                msg = json.loads(line)
+                if 'error' in msg:
+                    raise RuntimeError(msg['error'])
+                if 'event' not in msg:
+                    return msg
+            raise RuntimeError('QMP closed or timed out before checkpoint')
+        if 'QMP' not in receive():
+            raise RuntimeError('Missing QMP greeting')
+        commands=[('qmp_capabilities',{}), ('stop',{}),
+                              ('pmemsave',dict(val=self.address,size=SIZE,filename=target.name))]
+        for card in self.cards:
+            commands.append(('pmemsave',dict(val=card.address(self.address),size=removable.SIZE,filename=card.slot+'.raw')))
+        if capture:
+            commands.append(('pmemsave',dict(val=0x61000000,size=0x1000000,filename='capture.raw')))
+        for command, args in commands:
+            proc.stdin.write(json.dumps(dict(execute=command,arguments=args)).encode()+b'\n')
+            proc.stdin.flush()
+            if 'return' not in receive():
+                raise RuntimeError('QMP did not acknowledge '+command)
+        validate(target)
+        target.chmod(0o600)
+        with target.open('rb') as stream:
+            os.fsync(stream.fileno())
+        os.replace(target,self.path)
+        for card in self.cards:
+            card.commit(folder/(card.slot+'.raw'))
+        self.saved = True
+        print('Saved QNX4',self.path,flush=True)
+
+
+def vw_disk(platform, variant, name, install):
+    if not name:
+        return None
+    from boot import WORK
+    from shims.audi_state import Profile
+    profile=Profile(WORK.parent/platform/'profiles'/variant,name)
+    disk=Disk(profile,install,platform)
+    print('QNX4',disk.path,'resume',disk.resume,flush=True)
+    return disk

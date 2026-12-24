@@ -1,0 +1,5 @@
+{
+  "target": "/eso/hmi/lsd/lsd.sh",
+  "before": "RUN_MODE != SWDL detected starting HMI normally...",
+  "after": "MIBLab Harman MMX startup test--------------------"
+}

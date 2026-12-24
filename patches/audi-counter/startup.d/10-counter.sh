@@ -1,0 +1,1 @@
+/mnt/persist/apps/counter

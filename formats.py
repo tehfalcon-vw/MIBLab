@@ -1,4 +1,5 @@
 """Read-only parsers for the supplied QNX6 app images and little-endian ELF32."""
+from shims import host_tools
 import mmap
 import stat
 import struct
@@ -114,7 +115,7 @@ def elf(data):
 def imagefs(data, start):
     """Expand size-prefixed LZO1X blocks using the host's bounded decoder."""
     import ctypes as c
-    lib = c.CDLL('/opt/homebrew/opt/lzo/lib/liblzo2.dylib')
+    lib = c.CDLL(host_tools.lzo)
     decoder=lib.lzo1z_decompress_safe if data.startswith(b'LZOZ') else lib.lzo1x_decompress_safe
     decoder.argtypes=[c.c_char_p,c.c_size_t,c.c_void_p,c.POINTER(c.c_size_t),c.c_void_p]
     decoder.restype=c.c_int
@@ -152,6 +153,10 @@ def ifs(data):
         image=data[512+unpack('I',data,544)[0]:]
     else:
         raise ValueError('Unsupported IFS')
+    yield from image_members(image)
+
+
+def image_members(image):
     total,end,pos=unpack('III',image,8)
     if image[:7]!=b'imagefs' or not 0<pos<end<=total<=len(image):
         raise ValueError(f'Unknown imagefs layout {len(image)} {total} {pos} {end}')

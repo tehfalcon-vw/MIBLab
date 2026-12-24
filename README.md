@@ -1,10 +1,30 @@
-# MIBLab 0.5
+# MIBLab
+
+[Mac release](https://github.com/tehfalcon-vw/MIBLab/releases/latest) · [Research index](#research-index)
+
+**[macOS app, writable media, CAN input, long coding and adaptations](DESKTOP.md)**
+
+**[Start here · Boot, capture and test patches](RUNBOOK.md)**
 
 **[Original Delphi J9 and HMI tests](RUNTIME.md)** · **[Delphi QNX boot guide and verified results](BOOT.md)**
 
-The boot command runs the original P0867D Plus and Nav kernels offline under QEMU. The other commands remain read-only static tools. No QNX SDK is required.
+MIBLab boots QNX and the original IBM J9 HMI on Delphi P0867D, TechniSat P0478T, Harman VW P3659_2 and Audi Harman K3345 (MU 1439). It runs on macOS under network-denied QEMU ARM with Metal on the Harman desktop systems and software graphics on Standard systems. No QNX SDK is required.
 
-The [graphics diagnostic](RUNTIME.md#graphics-diagnostic) runs the original Delphi DSI services and checks 2D drawing through QNX Screen on Plus and Nav. The VW application still times out before its first visible frame.
+| Start a window | Test a customization in three fresh guests |
+|---|---|
+| `./scripts/lab boot plus --window` | `./scripts/lab cycle plus --gl` |
+| `./scripts/lab technisat-hmi plus --window` | `./scripts/lab technisat-cycle plus --gl` |
+| `./scripts/lab harman mmx --window` | `./scripts/lab harman-cycle mmx --gl` |
+
+For the **Audi MMI**, run `./scripts/lab harman audi --window`. Run `./scripts/lab harman audi --check-services` to verify the ignition, locking, bass and FM preset adapters. Interactive boots retain settings, presets and the [writable QNX4 disk](HARMAN.md#persistent-audi-filesystem). Add `--fresh` for a disposable session. See [Audi controller mapping](HARMAN.md#audi-mmi-k3345).
+
+VW interactive boots keep supported vehicle settings, apps and startup scripts on a [per-variant QNX4 disk](RUNBOOK.md#vw-vehicle-settings-and-persistent-storage). Add `--profile demo` for an isolated test or `--fresh` to discard changes. TechniSat profile boots also need the matching Delphi package for its QNX4 driver.
+
+When the viewer says **Live**, click the HMI to tap or drag to swipe. See [mouse controls and gesture replay](RUNBOOK.md#display-and-input).
+
+Use `nav` in place of `plus` on either standard platform. Review the [local dependencies and limits](RUNBOOK.md) before running. Only local, hash-checked firmware is used. This repository excludes firmware, generated images, screenshots and logs.
+
+To [inspect a package in native SWDL](SWDL.md), add `--usb "/Volumes/UPDATE"` or `--sd1 "/Volumes/MIBSD"` to a window command. Use **Service → Software update/versions → Update** on VW or **Service → Update** on Audi. Inspection stops at the component list.
 
 ## Static dependency analysis
 
@@ -55,11 +75,11 @@ Plus and Nav both lack candidate names for libaoi.so.1 and libmd.so.1 requested 
 
 ### TechniSat MST2 US VW PQ P0478T
 
-Scanned 66 CPU and 55 CPU Plus tar packages separately, including nested IFS files. The launcher /tsd/tmp/hmi/runHMI.sh calls on -p 20 /j9/bin/j9 with de.vw.mib.MIBMain. The HMI image contains MIBHMI.jxe and tsd.mibstd2.hmi.v2.jxe. The BSP packages include i.MX6 drivers. EGL and GLES candidates are present. libscreen.so.1 remains unseen. Board boot images and separate main-controller packages were outside this scan.
+Scanned 66 CPU and 55 CPU Plus tar packages separately, including nested IFS files. The launcher /tsd/tmp/hmi/runHMI.sh calls on -p 20 /j9/bin/j9 with de.vw.mib.MIBMain. The HMI image contains MIBHMI.jxe and tsd.mibstd2.hmi.v2.jxe. The BSP packages include i.MX6 drivers. EGL and GLES candidates are present. The separate board boot probe locates libscreen.so.1, the dynamic loader and libc in the CPU boot IFS. The static scan excludes that IFS.
 
 ### Harman MHI2 US VW P3659_2 and Audi K3345
 
-Each MMX2 app.img was read as a QNX6 filesystem and paired only with its own mifs-stage2.img. The latter contains /ifs/jre/bin/j9 and /ifs/lsd.jxe. The /eso/bin/runHMI.sh launcher sources /eso/hmi/lsd/lsd.sh. VW uses /ifs/jre. Audi has conditional Java paths. NVIDIA resource and display dependencies remain unresolved. Stage one, RCC and other controllers were not mapped. The Audi archive filename says K3347 but its internal release is K3345, MU 1439.
+Each MMX2 app.img was read as a QNX6 filesystem and paired only with its own mifs-stage2.img. The latter contains /ifs/jre/bin/j9 and /ifs/lsd.jxe. The /eso/bin/runHMI.sh launcher sources /eso/hmi/lsd/lsd.sh. VW uses /ifs/jre. Audi has conditional Java paths. The graphics adapters substitute for NVIDIA hardware at runtime. The separate VW runtime probes boot MMX2 stage one and the RCC controller independently. The Audi archive filename says K3347 but its internal release is K3345, MU 1439.
 
 ## Reports
 
@@ -82,3 +102,9 @@ Use the supplied macOS wrapper. It launches the tool under sandbox-exec with net
 ```
 
 A clean import reproduced all five CSV reports byte for byte. GNU ARM readelf independently confirmed the six direct library imports of Delphi Plus /j9. Three catalog checks skip until reports are built locally. The tests cover counts, profile isolation, cycles, malformed ELF input and script comparison without execution.
+
+## Research index
+
+The [profile summary](research/summary.csv), [library matrix](research/matrix.csv), [dependency edges](research/dependencies.csv), [member inventory](research/inventory.csv), [archive catalog](research/firmware-inventory.csv) and [Delphi application catalog](research/delphi-applications.csv) record static findings. Rebuild local reports with the lab tools to inspect startup statements. Raw logs, filesystem extracts, datasets and firmware archives stay on the lab machine.
+
+Developed by Teh Falcon.

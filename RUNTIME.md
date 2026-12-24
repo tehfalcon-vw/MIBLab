@@ -1,6 +1,6 @@
 # Delphi P0867D runtime tests
 
-Both Plus and Nav boot the original QNX kernel, mount virtual storage and run the supplied ARM J9 under QEMU. The VW application starts managed bundles, initializes text layout and remains alive at the process snapshot. **No interactive display is available.** This is a bounded headless test.
+Both Plus and Nav boot the original QNX kernel, mount virtual storage and run the supplied ARM J9 under QEMU. The [interactive test](RUNBOOK.md) adds diagnostics, a GL bridge and key input. The lower-level commands below isolate storage and QNX Screen.
 
 ## Run locally
 
@@ -13,7 +13,7 @@ Substitute nav for plus to use the navigation firmware. Disk names are scoped to
 
     ./miblab boot plus hmi --display-test
 
-The display test requires arm-none-eabi-gcc on PATH. It starts Screen before the HMI and waits another 170 guest seconds after the process snapshot. A zero exit code confirms the startup and capture checks. Rendering is a separate observation in summary.json. The VM terminates after each test. QEMU has a 10 second limit for J9, 20 for headless HMI and 95 for the display test. Build time is additional.
+The display test requires arm-none-eabi-gcc on PATH. It starts Screen before the HMI and waits another 160 guest seconds after the process snapshot. A zero exit code confirms the startup and capture checks. Rendering is a separate observation in summary.json. The VM terminates after each test. QEMU has a 10 second limit for J9, 20 for headless HMI and 240 for the display test. Build time is additional.
 
 ## Verified checkpoints
 
@@ -25,7 +25,7 @@ Use the local console.txt and summary.json in the directory printed by each boot
 | Managed bundles and live J9 | Passed | Passed |
 | ROOT and EARLY_APPS fully operable | Passed | Passed |
 | Offscreen fill and copy readback | Passed | Passed |
-| VW application window | Missing | Missing |
+| VW menu via `--gl` | Images, Phone tile | Images, SiriusXM tile |
 
 Read PREVIOUS and READ together to distinguish a restored file from a fresh write. VERSION:0 records the exit status of the separate JVM version check. The launcher then invokes de.vw.mib.MIBMain. HMI-ALIVE identifies the process checked with kill -0 after pidin captured the process and thread lists. The harness checks this PID against the /ifs2/j9 command line. Serial output from different processes may interleave.
 
@@ -44,7 +44,7 @@ Named volumes live in the local work/delphi-boots directory. The wrapper uses a 
 
 ## Delphi services in display mode
 
-The [guest startup script](guest/hmi.sh) starts the name server and Screen, checks drawing, then launches the firmware's SysServices, PersistenceManager, PersistenceServices, DisplayManagement, CarServices, InfotainmentRecorder, AudioManager and PictureServices. ImageLoader and J9 follow. The builder includes libUtilities.so, needed by DisplayManagement and CarServices. Nav also needs SQLite and the ArchiveProxy and NavConfigProvider libraries from its own application volume. The guest still lacks the factory flash filesystem, persistence database, vehicle controllers and a working RTC.
+The [guest startup script](shims/guest/hmi.sh) starts the name server and Screen, checks drawing, then launches EasyLinkMgr, ECD in simulator mode, SystemManager, PersistenceManager, PersistenceServices, DisplayManagement, CarServices, InfotainmentRecorder, AudioManager and PictureServices. ImageLoader and J9 follow. SysServices starts after a 15-second guest delay to avoid an early watchdog expiry. The builder includes libUtilities.so, needed by DisplayManagement and CarServices. Nav also needs SQLite and the ArchiveProxy and NavConfigProvider libraries from its own application volume. The guest still lacks the factory flash filesystem, persistence database, vehicle controllers and a working RTC.
 
 | Domain | Interfaces required by Delphi domains.txt |
 |---|---|
@@ -52,20 +52,22 @@ The [guest startup script](guest/hmi.sh) starts the name server and Screen, chec
 | EARLY_APPS | BAP, CarParkingSystem, KeyPanel, HMIWatchDog |
 | AUDIO | AudioManagement and Sound |
 
-The display profile keeps domains.txt unchanged. The [builder](storage.py) moves ImageSPI from the preload list to the end of autostart before StartupManager, after JDSI and Log4MIB. The previous SAL_Connect(28, 0) error disappeared with this ordering. A successful image decode remains unverified. The missing de_DE-0.res path points to the supplied en_US-0.res in the disposable North American skin. This is an English fallback.
+In the disposable profile, domains.txt and apps.txt use the real tuner and media interface registrations in place of supervisor app status. See the guarded [transformations](shims/profile.py). EasyLinkMgr must create both ready files before the audio clients launch. An early client can otherwise exit with status zero. SysServices supplies the virtual power-on response. The AudioManager DSP allocation path reports unavailable hardware. TunerManager, TunerManager_SDARS, MediaServer and MediaHandler run from the applications partition. The [builder](storage.py) moves ImageSPI from the preload list to the end of autostart before StartupManager, after JDSI and Log4MIB. The previous SAL_Connect(28, 0) error disappeared with this ordering. A successful image decode remains unverified. The missing de_DE-0.res path points to the supplied en_US-0.res in the disposable North American skin. This is an English fallback.
 
-A temporary copy of runHMI.sh enables JDSI tracing and reduces the domain timeout from 120 to 30 seconds to expose later dependencies during a bounded run. The DSI request timeout stays at 20 seconds. The [QEMU plugin](uart.c) supplies the Jacinto TIMER3 counter pair used by libTSD. Its 20 MHz count advances at eight times host elapsed time to approximate the accelerated guest clock. This setup is unsuitable for timing benchmarks.
+A temporary copy of runHMI.sh enables JDSI tracing and reduces the domain timeout from 120 to 30 seconds to expose later dependencies during a bounded run. The DSI request timeout stays at 20 seconds. The [QEMU plugin](shims/uart.c) supplies the Jacinto TIMER3 counter pair used by libTSD. The non-GL probe advances its 20 MHz counter at eight times host elapsed time. Graphics mode initially uses real time to avoid premature first-screen timeouts. This setup is unsuitable for timing benchmarks.
 
 ## Graphics diagnostic
 
 The display test supplies PLL status and acknowledges LCD1 GO writes. It does not generate periodic vertical sync. The stock PowerVR path failed SGX initialization. The temporary graphics.conf omits GPU startup and PVR2D settings.
 
-The [ARM software blitter](guest/screen_probe.c) implements solid fill and same-size copies with constant alpha for mapped 32-bit surfaces. Rotation, scaling, in-place copies and unsupported formats return errors. The module self-test uses private memory. A separate [ARM client](guest/pixmap.c) creates two 32 × 32 offscreen pixmaps through Delphi libscreen, fills them with distinct values, copies the first to the second, flushes and checks sample pixels. PIXMAP:0 indicates successful readback. Neither test creates a visible window. The link-time libc import stub stays on the host. The guest uses its original libc.
+The [ARM software blitter](shims/guest/screen_probe.c) implements solid fill and same-size copies with constant alpha for mapped 32-bit surfaces. Rotation, scaling, in-place copies and unsupported formats return errors. The module self-test uses private memory. A separate [ARM client](shims/guest/pixmap.c) creates two 32 × 32 offscreen pixmaps through Delphi libscreen, fills them with distinct values, copies the first to the second, flushes and checks sample pixels. PIXMAP:0 indicates successful readback. Neither test creates a visible window. The link-time libc import stub stays on the host. The guest uses its original libc.
 
 The guest copies the three root BMP exports to a separate scratch volume at 0x61000000. The [extractor](display.py) checks the expected Delphi BMP headers and contiguous sector layout. It writes root-1.bmp through root-3.bmp in the run directory printed by MIBLab. These are buffer slots from one snapshot. The summary reports domain readiness, failures and raw pixel checks separately. A zero exit code means the diagnostic checks passed. It cannot confirm a VW frame.
 
-## Current limit
+### Guest ES2 rendering
 
-The VW application selects HMI_GRIDMENU for the menu and HMI_USER_PERCEIVED_OFF for the stage. The startup watchdog reports that the first screen was not shown. No application window appears at capture time and all three root buffers are zero. The J9 mapping snapshot shows DisplaySPI and ImageSPI. The Screen 2D operations tested here do not provide EGL or OpenGL ES for JSR-231.
+Use `--gl` to capture the VW application's own swaps. A NullPointerException during repaint initially followed GLShaderProgram.mapGLDataType rejecting absent glGetActiveAttrib results. The [bridge](shims/gl/) now returns the host shader compiler's actual attribute and uniform metadata. The ARM libraries marshal soft-float calls through a QEMU plugin, copy bounded guest data and render into one 800×480 ES2 pbuffer with ANGLE and SwiftShader. EGL handles and config answers model one display and one surface. Optional extensions are hidden. The guest's QNX Screen root BMPs can remain black because the application renders to the separate pbuffer. No screenshot is used to draw a frame.
 
-The next evidence needed is a display request from J9, the corresponding power and layer state, and a Screen window owned by that process. AudioManager also waits on a missing platform service. The early DSI adaptor factory warning can occur before the root services finish connecting. Consult the later ready and timed_out lists together when interpreting a run.
+The [diagnostic bridge](shims/guest/DiagnosticBridge.java) starts MIBMain and supplies missing VIP responses using the stock diagnosis properties. The stock coding.value response to namespace 28180695 key 1 enables the original AM/FM initialization path. The software profile gives Log4MIB priority 7 and defers its heartbeat so UI exceptions remain visible. PhoneServer runs with the stock -v1 -t flags and a private /persistence/phone directory for DSIAdbInit and the phone interfaces. WavePlayer uses nonblocking queue opens for the absent phone and system sound DSP paths. These shims do not provide real radio reception, navigation, phone, DSP playback or car data. Display context switch timeouts, missing service instances and late bundle warnings still occur. The accelerated timer originally counted a MENU press as a long press while rendering, opening Service Mode. After the first swap the plugin advances libTSD at 2× instead of the initial real-time rate while keeping ticks monotonic. The guest emits button presses at priority 25. Long presses can still occur under contention.
+
+The capture code saves changed RGBA readbacks in top-down order and encodes them losslessly as PNG. It retains the first 128 changes and the latest after that. The application still executes offscreen under QEMU in window mode. AppKit displays each latest complete capture and queues key numbers for the guest's own keysim utility. This path supports physical button events, with no touchscreen emulation.
