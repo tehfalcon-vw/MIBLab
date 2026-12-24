@@ -13,11 +13,13 @@ TechniSat also uses the Delphi package for its QNX4 driver and vehicle artwork. 
 
 ## Installing the compiled release
 
-Extract the private release ZIP. In the extracted directory run the following command to assemble a local app from your four original archives. The installer refuses to overwrite a previous installation. The second argument can name a different destination.
+Download the three MIBLab-1.3-arm64.tar files ending in .part-aa, .part-ab and .part-ac and Extract-MIBLab.sh from the private release. Save them in the same empty directory and keep the original names. Allow 5 GB for extraction in addition to the downloads. From Terminal in that directory, run
 
-    bash install-local.sh "$HOME/Downloads" "$HOME/Applications/MIBLab.app"
+    bash Extract-MIBLab.sh
 
-The release contains the compiled Apple silicon app, guest shims and runtime. Only the locally assembled app includes firmware. The app uses an ad hoc signature and has no notarization.
+The script checks all three SHA-256 digests, extracts the bundle, verifies its Developer ID signature and runs a Gatekeeper assessment. Drag the resulting MIBLab.app to Applications. The full private release includes the four firmware archives and Apple's notarization ticket. Keep the bundle intact. Re-signing it or changing its contents can invalidate the notarization.
+
+The hardened runtime requires an absolute path for QEMU's plugin. All three launchers resolve the temporary session directory before passing the signed plugin to QEMU.
 
 ## Sessions and media
 

@@ -247,7 +247,7 @@ def probe(v,hmi_mode=False,*,result=None,overlay=None,profile_name=None,install=
         if graphics:
             from shims.gl import plugin
             plugin(Path(tmp),'technisat')
-            cmd.extend(['-plugin','./uart.dylib'])
+            cmd.extend(['-plugin',str((Path(tmp)/'uart.dylib').resolve())])
         if disk: disk.configure(cmd)
         if manual: swdl.attach(cmd,result,sabrelite=True)
         with (result/'qemu.log').open('wb') as log:

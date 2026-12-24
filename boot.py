@@ -176,7 +176,7 @@ def boot(variant,mode,script=None,disk=None,display=False,*,overlay=None,result=
              '-cpu','cortex-a15','-accel','tcg','-m',str(ram),'-smp','1',
              '-nodefaults','-no-user-config','-nic','none','-display','none',
              '-monitor','stdio' if (drive or display) and not fs else 'none','-serial','none','-no-reboot','-bios','rom.bin',
-             '-plugin','./uart.dylib',
+             '-plugin',str((directory/'uart.dylib').resolve()),
              '-device',f'loader,file=image.bin,addr={base:#x},force-raw=on',
              '-device',f'loader,addr={entry:#x},cpu-num=0',
              '-d','in_asm','-dfilter','0x88000000+0x800000,0xfe000000+0x1000000,0x100000+0x2000000',

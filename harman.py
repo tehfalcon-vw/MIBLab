@@ -238,7 +238,7 @@ def probe(part, *, result=None, overlay=None, check_services=False, profile_name
         (folder/'rom.bin').write_bytes(struct.pack('<8I',*([0xeafffffe]*2+[0xe1b0f00e]+[0xeafffffe]*5)))
         cmd=[QEMU,'-M','virt,secure=on,virtualization=on,gic-version=2','-m','2048' if rcc else '3072',
              '-cpu','cortex-a15' if rcc else 'cortex-a15,cntfrq=6500000','-smp','1','-accel','tcg','-nodefaults','-no-user-config','-no-reboot',
-             '-display','none','-nic','none','-monitor','none','-serial','none','-plugin','./uart.dylib',
+             '-display','none','-nic','none','-monitor','none','-serial','none','-plugin',str((folder/'uart.dylib').resolve()),
              '-device',f'loader,file=image,addr={base:#x},force-raw=on','-device',f'loader,addr={entry:#x},cpu-num=0',
              '-bios','rom.bin','-d','in_asm','-dfilter',f'{base:#x}+0x23000,0xfe000000+0x1000000',
              '-D',str(result/'trace.log')]
