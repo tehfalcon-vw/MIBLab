@@ -22,7 +22,11 @@ def session_expired(folder, started):
         return False
     import time
     stop = folder/'closing'
-    if stop.exists() and time.time()-stop.stat().st_mtime > 90:
+    # The input plugin removes live.ready on quit, before QNX4 is flushed.
+    # Once closing starts only the shutdown deadline applies.
+    if stop.exists():
+        if time.time()-stop.stat().st_mtime <= 90:
+            return False
         print('Guest shutdown timed out. Retaining previous checkpoint.', flush=True)
         return True
     if time.monotonic()-started > 300 and not all((folder/item).exists() for item in ('live.ready','live.png')):

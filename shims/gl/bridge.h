@@ -65,7 +65,13 @@ static void dispatch(unsigned cpu, void *data) {
     return;
   }
 #endif
-#if LAB_LCD
+#if LAB_GL_ONLY && LAB_LIVE
+  if(tag==0x4d4200fe){
+    struct stat flag;
+    word(regval(sp_reg), !stat("dsi.ready", &flag));
+    return;
+  }
+#elif LAB_LCD
   if(tag==0x4d4200fe){
     struct stat flag;
     unsigned phase = !stat("fm.ready",&flag) ? 2 : !stat("menu.ready",&flag) ? 1 : 0;

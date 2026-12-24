@@ -67,10 +67,16 @@ class Disk:
             validate(self.path)
         self.files = tuple(payload(source))
         self.saved = False
-        self.cards = tuple(removable.slots.values())
+        self.cards = list(removable.slots.values())
+        self.qmp_ready = False
+        self.media_bus = None
 
     def configure(self, cmd):
         cmd.extend(['-qmp','stdio'])
+        from shims import host_tools
+        if host_tools.bundled:
+            from shims.hotplug import Bus
+            self.media_bus = Bus(self, cmd)
         for card in self.cards:
             if card.before:
                 path = str(card.path).replace(',',',,')
@@ -136,14 +142,17 @@ mkdir -p /mnt/persist/var/fw /mnt/persist/apps /mnt/persist/startup.d /mnt/persi
 echo LABFS-MOUNTED
 """.encode()
         failed = b'|| { echo LABFS-FAILED; exit 1; }'
+        from shims.hotplug import media_script
         yield 'labfs/mount.sh', mount.replace(b'|| exit 1',failed), ''
+        yield 'labfs/media.sh', media_script(self.address), ''
         yield 'labfs/hooks.sh', b"""for file in /mnt/persist/$1.d/*.sh; do
     test -f "$file" || continue
     echo LABFS-HOOK:$file
     /bin/ksh "$file" || { echo LABFS-ERROR:$file; exit 1; }
 done
 """, ''
-        unmounts = ''.join(f'umount /mnt/{c.slot} || {{ echo LABFS-FAILED; exit 1; }}\n' for c in self.cards)
+        unmounts = ''.join(f'if test -n "$lab_{slot}"; then umount /mnt/{slot} || {{ echo LABFS-FAILED; exit 1; }}; fi\n'
+                           for slot in ('sd1','sd2','usb'))
         yield 'labfs/close.sh', f"""/bin/ksh /labfs/hooks.sh shutdown || exit 1
 kill $pspid
 sleep 1
@@ -152,9 +161,12 @@ sync || {{ echo LABFS-FAILED; exit 1; }}
 echo LABFS-CLOSED
 """.encode(), ''
 
-    def checkpoint(self, proc, folder, capture=False):
+    def poll_media(self, proc, folder, result, serial):
+        if self.media_bus:
+            self.media_bus.poll(proc, Path(folder), result, serial)
+
+    def command(self, proc, command, arguments):
         # QMP is a private pipe. No monitor port or shared host directory.
-        target = folder/'snapshot.raw'
         deadline = time.monotonic()+20
         def receive():
             while select.select([proc.stdout],[],[],max(0,deadline-time.monotonic()))[0]:
@@ -167,19 +179,26 @@ echo LABFS-CLOSED
                 if 'event' not in msg:
                     return msg
             raise RuntimeError('QMP closed or timed out before checkpoint')
-        if 'QMP' not in receive():
-            raise RuntimeError('Missing QMP greeting')
-        commands=[('qmp_capabilities',{}), ('stop',{}),
-                              ('pmemsave',dict(val=self.address,size=SIZE,filename=target.name))]
+        if not self.qmp_ready:
+            if 'QMP' not in receive():
+                raise RuntimeError('Missing QMP greeting')
+            proc.stdin.write(b'{"execute":"qmp_capabilities"}\n')
+            proc.stdin.flush()
+            receive()
+            self.qmp_ready = True
+        proc.stdin.write(json.dumps(dict(execute=command,arguments=arguments)).encode()+b'\n')
+        proc.stdin.flush()
+        return receive()['return']
+
+    def checkpoint(self, proc, folder, capture=False):
+        target = folder/'snapshot.raw'
+        commands=[('stop',{}),('pmemsave',dict(val=self.address,size=SIZE,filename=target.name))]
         for card in self.cards:
             commands.append(('pmemsave',dict(val=card.address(self.address),size=removable.SIZE,filename=card.slot+'.raw')))
         if capture:
             commands.append(('pmemsave',dict(val=0x61000000,size=0x1000000,filename='capture.raw')))
         for command, args in commands:
-            proc.stdin.write(json.dumps(dict(execute=command,arguments=args)).encode()+b'\n')
-            proc.stdin.flush()
-            if 'return' not in receive():
-                raise RuntimeError('QMP did not acknowledge '+command)
+            self.command(proc,command,args)
         validate(target)
         target.chmod(0o600)
         with target.open('rb') as stream:

@@ -56,6 +56,21 @@ class DesktopTests(unittest.TestCase):
                 (self.folder/k).touch()
             self.assertFalse(host_tools.session_expired(self.folder,-7200))
 
+    def test_shutdown_after_long_session(self):
+        import os
+        with patch.object(host_tools,'bundled',True):
+            (self.folder/'live.png').touch()
+            stop = self.folder/'closing'
+            stop.touch()
+            # QEMU consumes quit and unlinks live.ready before the disk flush.
+            self.assertFalse(host_tools.session_expired(self.folder,-7200))
+            os.utime(stop,(1,1))
+            self.assertTrue(host_tools.session_expired(self.folder,-7200))
+
+    def test_incomplete_boot_still_expires(self):
+        with patch.object(host_tools,'bundled',True):
+            self.assertTrue(host_tools.session_expired(self.folder,-7200))
+
     def test_independent_adaptations(self):
         for audi in (False, True):
             coding = '0f'*25

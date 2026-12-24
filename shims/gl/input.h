@@ -16,6 +16,22 @@ static unsigned nextkey(unsigned sp) {
     close(fd);
     ready = 1;
   }
+  // Guest supplies a bounded scratch buffer, never a host pathname.
+  int pending = open("media.packet", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  if (pending >= 0) {
+    static unsigned char packet[65536];
+    ssize_t count = read(pending,packet,sizeof packet);
+    close(pending);
+    if (count > 0 && unlink("media.packet") == 0) {
+      if (packet[0] == 40) {
+        unsigned addr;
+        if (!loadguest(sp+4,&addr,4) || count < 2) return 41;
+        putguest(addr,packet+1,count-1);
+        word(sp+4,count-1);
+      }
+      return packet[0];
+    }
+  }
   int fd = open("../key.txt", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   if (fd < 0)
     return 0;

@@ -60,6 +60,7 @@ class Card:
         s = self.slot
         opts = ',nodinit' if self.before else ''
         return f"""devb-ram blk cache=512k,delwri=0 ram capacity={SECTORS},address={self.address(base):#x}{opts} disk name={s}lab &
+lab_{s}=$!
 waitfor /dev/{s}lab0t77 12 || exit 1
 mount -t qnx4 /dev/{s}lab0t77 /mnt/{s} || exit 1
 echo LAB-RW-{s}-MOUNTED

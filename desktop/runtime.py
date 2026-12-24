@@ -109,6 +109,12 @@ def build(dest):
         bundle.add(qemu.parent.parent / 'lib/liblzo2.dylib', bundle.root / 'lib/liblzo2.dylib')
         bundle.add(qemu, bundle.root / 'bin/qemu-system-arm')
         bundle.add(Path(shutil.which('7zz') or '7zz'), bundle.root / 'bin/7zz')
+        from j5 import build_plugins
+        with tempfile.TemporaryDirectory() as build_dir:
+            build_plugins(build_dir)
+            for name in ('board.dylib','imx.dylib'):
+                bundle.add(Path(build_dir)/name)
+            shutil.copyfile(Path(build_dir)/'monitor', bundle.root/'monitor')
         bundle.python()
         bundle.verify()
         bundle.root.chmod(0o755)

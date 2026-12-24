@@ -1,5 +1,6 @@
 """Network-denied Technisat P0478T QNX and J9 probe."""
 from shims import host_tools
+from contextlib import ExitStack
 import os
 import struct
 import time
@@ -92,7 +93,7 @@ SUPPORT={
 }
 
 
-def hmi_files(v,cache,raw,j9,hmi):
+def hmi_files(v,cache,raw,j9,hmi,native=False):
     yield 'tsd/hmi/Resources/skin1/i18n/de_DE-0.res',b'','en_US-0.res'
     yield 'proc/boot/tsd.lab',(HERE/'shims/guest/technisat.sh').read_bytes(),''
     for path in (j9,hmi):
@@ -109,7 +110,14 @@ def hmi_files(v,cache,raw,j9,hmi):
     folder=cache/'support'
     folder.mkdir(mode=0o700,exist_ok=True)
     platform='cpuplus' if v=='plus' else 'cpu'
-    for name,expected in SUPPORT[v].items():
+    support=dict(SUPPORT[v])
+    extra=()
+    if native:
+        from j5 import DSP_HASH
+        support['dsp_NAR_stdPQ']=DSP_HASH[v]
+        extra=('/tsd/bin/system/startup','/tsd/dsp/')
+        yield 'tsd/var/root',b'','/tmp'
+    for name,expected in support.items():
         p=folder/f'{platform}_{name}_20_default.tar.gz'
         if not p.exists():
             member=f'{src.stem}/{platform}/{name}/20/default/{p.name}'
@@ -120,11 +128,33 @@ def hmi_files(v,cache,raw,j9,hmi):
         for n,b,l in members(p):
             for item,body,link in (ifs(b) if n.endswith('.ifs') else [(n,b,l)]):
                 if item not in bootpaths and item.startswith(('/usr/lib/','/lib/','/tsd/lib/common/',
-                        '/tsd/etc/system/','/tsd/etc/persistence/esd/','/bin/pidin','/sbin/screen','/tsd/bin/root/','/tsd/bin/displaymanager/')):
-                    if item.endswith("/tsd.mibstd2.cpu.root"): body=local_root(body,v)
+                        '/tsd/etc/system/','/tsd/etc/persistence/esd/','/bin/pidin','/sbin/screen','/tsd/bin/root/','/tsd/bin/displaymanager/')+extra):
+                    if not native and item.endswith("/tsd.mibstd2.cpu.root"): body=local_root(body,v)
                     yield item[1:],body,link
                     if item=='/tsd/etc/system/cpu.conf':
                         yield 'proc/boot/cpu.lab',local_services(body,v),''
+
+
+def native_launcher(script):
+    network=b'/sbin/io-pkt-v6-hc\nwaitfor /dev/socket 2'
+    if script.count(b'sleep 5\n')!=1 or script.count(network)!=1 or script.count(b' -standalone ')!=1:
+        raise ValueError('Unexpected Technisat launcher')
+    script=script.replace(b'sleep 5\n',b"""remaining=90
+while true; do
+    /labgl/labwait
+    if test "$?" = 1; then break; fi
+    remaining=$((remaining - 1))
+    if test "$remaining" -le 0; then echo J5-STARTUP-TIMEOUT; exit 1; fi
+    sleep 1
+done
+""")
+    return script.replace(network,b"""echo 1 >/tmp/main-startup-no
+/sbin/io-pkt-v6-hc -ptcpip stacksize=65535,enmap
+waitfor /dev/socket 4
+mount -Tio-pkt devn-tsd-imx6.so
+/usr/sbin/gns -s
+/bin/ksh /sbin/startup_qnet
+ls /net""").replace(b' -standalone ',b' -main=10.200.1.2 -swdlfile=/tsd/etc/system/swdl/cpu_swdl.conf ')
 
 
 def probe(v,hmi_mode=False,*,result=None,overlay=None,profile_name=None,install=None):
@@ -139,6 +169,7 @@ def probe(v,hmi_mode=False,*,result=None,overlay=None,profile_name=None,install=
     entry=struct.unpack_from('<I',raw,20)[0]
     from shims.gl import live
     manual=hmi_mode and live.enabled()
+    native=manual and profile_name=='desktop'
     graphics=hmi_mode and os.environ.get('MIBLAB_TS_GL','1')=='1'
     if manual and not graphics: raise ValueError('Manual mode requires software GL')
     from shims.audi_disk import vw_disk
@@ -151,7 +182,7 @@ def probe(v,hmi_mode=False,*,result=None,overlay=None,profile_name=None,install=
             yield from disk.files_vw()
             yield 'lib/dll/fs-qnx4.so',next(b for n,b,l in apps(v) if n.endswith('/fs-qnx4.so')),''
             bsp=cache/'support'/('cpuplus_cpubspfs_20_default.tar.gz' if v=='plus' else 'cpu_cpubspfs_20_default.tar.gz')
-            if not bsp.exists(): list(hmi_files(v,cache,raw,j9,hmi))
+            if not bsp.exists(): list(hmi_files(v,cache,raw,j9,hmi,native))
             if digest(bsp.read_bytes())!=SUPPORT[v]['cpubspfs']: raise ValueError('Unexpected TechniSat BSP')
             for n,b,l in members(bsp):
                 for path,data,link in (ifs(b) if n.endswith('.ifs') else [(n,b,l)]):
@@ -167,12 +198,17 @@ def probe(v,hmi_mode=False,*,result=None,overlay=None,profile_name=None,install=
                 from shims import swdl
                 yield from swdl.guest('tsd/etc/persistence/esd')
                 yield from live.guest()
+            if native:
+                from storage import guest_client
+                with tempfile.TemporaryDirectory() as folder:
+                    yield 'labgl/labwait',guest_client(Path(folder),HERE/'shims/guest','labwait'),''
+            if manual and not native:
                 from shims.technisat import j5_bridge
                 yield 'labgl/labj5.so',j5_bridge(),''
             with tempfile.TemporaryDirectory() as folder:
                 yield from external(Path(folder),'technisat')
         if hmi_mode:
-            for n,b,l in hmi_files(v,cache,raw,j9,hmi):
+            for n,b,l in hmi_files(v,cache,raw,j9,hmi,native):
                 if n in artwork: b=artwork[n]
                 if overlay and n=='tsd/hmi/runHMI.sh': b=overlay('/'+n,b)
                 if n=='tsd/hmi/runHMI.sh': b=dsi_launcher(b)
@@ -185,7 +221,9 @@ def probe(v,hmi_mode=False,*,result=None,overlay=None,profile_name=None,install=
                     # Keep Screen, CPU root and any non-HMI client on stock libraries.
                     if b.count(b'LD_PRELOAD=')!=1: raise ValueError('Unknown HMI launcher')
                     b=b.replace(b'LD_PRELOAD=',b'LD_LIBRARY_PATH=/labgl:$LD_LIBRARY_PATH LD_PRELOAD=')
-                    if manual:
+                    if native:
+                        b=native_launcher(b)
+                    elif manual:
                         b=b.replace(b'on -p25 /tsd/bin/root/',b'LD_PRELOAD=/labgl/labj5.so on -p25 /tsd/bin/root/')
                 yield n,b,l
     guest=prepare(raw,files(),hmi_mode,reserve=bool(disk))
@@ -200,15 +238,23 @@ def probe(v,hmi_mode=False,*,result=None,overlay=None,profile_name=None,install=
         changes['/tsd/hmi/Resources/skin1/i18n/de_DE-0.res']='Link missing default German initial translation to en_US-0.res for this North American build'
         changes['/usr/lib/graphics/iMX6X/graphics.conf']='Disable Galcore after EGL wait, select sw for blit and composition to avoid null win_draw. Route LVDS to virtual5 without pipeline 2 because IPU_DISP_GEN writes fail and virtual port has no hardware layers.'
         changes['/sbin/screen']='Run native QNX Screen with software blitter instead of the physical J5 boot animation'
-        changes['/sbin/io-pkt-v6-hc']='Guest-only loopback for ComMgr after socket failed. No hardware driver, Qnet, external NIC or host service.'
-        changes['/tsd/bin/root/tsd.mibstd2.cpu.root '+('0x111bcc' if v=='plus' else '0x111bc8')]='Omit ClockManagerIMX6 thread because absent J5 clock channels trigger ClockManagerIMX6.cpp:120 assertion'
-        if manual: changes['/labgl/labj5.so (tsd.mibstd2.cpu.root)']='Simulate missing J5 heartbeat by rearming the native ten-second timer every four seconds'
-        changes['/proc/boot/cpu.lab']='Use standalone CPU root for ComMgr. Bind dsi.root to MountHMI or MountJxe in place of J5 persistence, keypanel, BAP and hardware display manager. Retain dsi.early_apps so startup domain 1 can reach 8 instead of error 80.'
-        changes['/tsd/hmi/runHMI.sh and /j9/TechnisatDsi.class']='Wrap original MIBMain to deliver ignition ON and an empty flash volume via real DSIPowerManagement and DSIPersistence listeners. J5e.PersMaster is absent, so return INVALID_KEY on readBuffer for WORKUNIT_EARLY_PERSISTENCE (IDs 5000 and 5050) and readInt for WORKUNIT_BAP_PQ.'
+        if native:
+            changes['/sbin/io-pkt-v6-hc and devn-tsd-imx6.so']='Connect Qnet to the emulated J5 over local PCIe shared memory. No host NIC.'
+            changes['/proc/boot/.script']='Start local Qnet, screen and the HMI service subset from RAM without physical SD.'
+            changes['board.dylib and monitor']='Model J5 A8 peripherals, boot monitor, blank EEPROM, M3 reset, interrupts and C674x including seven reserved startup bus accesses. No physical board.'
+            changes['imx.dylib and qtest']='Route PCIe doorbells, DMA, mailbox, timer and GPIO between the two emulated processors.'
+            changes['/labgl/labwait and ts.dylib']='Wait for native DSI, MCP and HMI mount before launching J9. Earlier launch timed out in DSI.'
+            changes['/tsd/var/root']='Volatile reset counters because J5 storage is session-local.'
+        else:
+            changes['/sbin/io-pkt-v6-hc']='Guest-only loopback for ComMgr after socket failed. No hardware driver, Qnet, external NIC or host service.'
+            changes['/tsd/bin/root/tsd.mibstd2.cpu.root '+('0x111bcc' if v=='plus' else '0x111bc8')]='Omit ClockManagerIMX6 thread because absent J5 clock channels trigger ClockManagerIMX6.cpp:120 assertion'
+            if manual: changes['/labgl/labj5.so (tsd.mibstd2.cpu.root)']='Simulate missing J5 heartbeat by rearming the native ten-second timer every four seconds'
+        changes['/proc/boot/cpu.lab']='Bind dsi.root to MountHMI or MountJxe in place of J5 persistence, keypanel, BAP and hardware display manager. Retain dsi.early_apps so startup domain 1 can reach 8 instead of error 80.'
+        changes['/tsd/hmi/runHMI.sh and /j9/TechnisatDsi.class']='Wrap original MIBMain to deliver ignition ON and an empty flash volume via real DSIPowerManagement and DSIPersistence listeners. The full persistence path is unavailable, so return INVALID_KEY on readBuffer for WORKUNIT_EARLY_PERSISTENCE (IDs 5000 and 5050) and readInt for WORKUNIT_BAP_PQ.'
         changes['/proc/boot/cpu.lab dsi.audio and dsi.tuner']='Bind local audio and tuner domain readiness to dsi.root after StartDomainsOperation reports 80 instead of 8 on domains 9 and 2. No radio hardware is present.'
         changes['/proc/boot/cpu.lab vehicle startup']='Register address, car, blue, phone, mirrorlink and smartphone under dsi.root. The startup sequence stalls before WORKUNIT_CAR__GENERIC without these ComMgr domains.'
         changes['/proc/boot/cpu.lab dsi.media and dsi.picturestore']='Keep picturestore dependent on media. Tie media readiness to root because domain 23 reports 80 after tuner startup and the physical media devices are absent.'
-        changes['/tmp/displaymanager_screen_ready and /tmp/displaymanager_ready']='Signal the virtual Screen port 5 after waitfor succeeds. The native display manager asserts in PersClient.cpp:129 on missing J5, otherwise EGL waits 60s for Screen and 10s for DisplayManager. Host GL captures the HMI directly.'
+        changes['/tmp/displaymanager_screen_ready and /tmp/displaymanager_ready']='Signal the virtual Screen port 5 after waitfor succeeds. The native display manager asserts in PersClient.cpp:129 without provisioned persistence, otherwise EGL waits 60s for Screen and 10s for DisplayManager. Host GL captures the HMI directly.'
         changes['/j9/bin/framej9 and /j9/TechnisatFrame.class']='Read Screen BMP files via a separate J9 copy and send zlib data over UART for visual inspection'
         changes['/j9/bin/labj9']='Separate probe copy because the boot IFS removes the executed J9 entry'
         changes['imagefs']='Relocate directory behind boot data and mount original J9, BSP and HMI assets in RAM'
@@ -221,7 +267,7 @@ def probe(v,hmi_mode=False,*,result=None,overlay=None,profile_name=None,install=
     if manual:
         for resource in artwork:
             changes['/'+resource]='P0478T lacks the default CarImages/Car entries requested by Cmc. Append only absent default vehicle PNG records from the matching local P0867D skin, preserving every original ID.'
-        changes['/j9/TechnisatDsi.class CarEarly']='Supply LAST_CAR_PQ_VIEW_PERSISTENCE=2 (Offroad) because J5 is absent. With both the last view and the menu selection undefined, CarActivity waits in Gdna even after the CAR domain starts.'
+        changes['/j9/TechnisatDsi.class CarEarly']='Supply LAST_CAR_PQ_VIEW_PERSISTENCE=2 (Offroad) because the last view is unavailable. With both the last view and the menu selection undefined, CarActivity waits in Gdna even after the CAR domain starts.'
         changes['/j9/DelphiVehicle.class']='Emulate the missing unit master through AslTargetSystemUnits for six unit settings. Save in the guest profile when mounted.'
         changes['/j9/TechnisatDsi.class and TouchBridge.class']='Hold MENU through DSIKeyPanel for Service mode. Supply missing post-startup and test mode flags 1681 and 1701 on request to open Testmode.'
         changes['/j9/GemStore.class']='Route selected GEM EngineeringInfoService integer preferences to /mnt/persist/var/fw/gem because the remote DSI providers are missing. Use volatile memory without a profile. Forward other requests to the original provider.'
@@ -234,8 +280,10 @@ def probe(v,hmi_mode=False,*,result=None,overlay=None,profile_name=None,install=
         changes['/labgl/labkey and /labgl/manual.sh']='Send physical key codes through guest-only /tmp/miblab.key instead of the automatic menu-radio-menu test.'
     if disk:
         changes['/labfs and /sbin/devb-ram']='Run startup and shutdown scripts on QNX4 at 0x48000000. Reserve top 256 MiB in the iMX6 RAM sizing shim. Supply missing fs-qnx4.so from the local Delphi runtime.'
+    if native:
+        changes['/proc/boot/tsd.lab']='Start stock CPU root in main mode, then wait for the HMI volume and DSI via labwait.'
     write(result/'shims.json',changes)
-    with tempfile.TemporaryDirectory(dir=result) as tmp:
+    with tempfile.TemporaryDirectory(dir=result) as tmp, ExitStack() as stack:
         Path(tmp,'image').write_bytes(guest)
         cmd=[QEMU,'-M','sabrelite','-m','1024','-smp','1','-accel','tcg','-nodefaults','-no-user-config',
              '-no-reboot','-display','none','-nic','none','-monitor','none','-device',
@@ -248,6 +296,9 @@ def probe(v,hmi_mode=False,*,result=None,overlay=None,profile_name=None,install=
             from shims.gl import plugin
             plugin(Path(tmp),'technisat')
             cmd.extend(['-plugin',str((Path(tmp)/'uart.dylib').resolve())])
+        if native:
+            from j5 import DesktopBoard
+            board=DesktopBoard(stack,Path(tmp),v,cmd)
         if disk: disk.configure(cmd)
         if manual: swdl.attach(cmd,result,sabrelite=True)
         with (result/'qemu.log').open('wb') as log:
@@ -255,16 +306,23 @@ def probe(v,hmi_mode=False,*,result=None,overlay=None,profile_name=None,install=
             q=sp.Popen(cmd,cwd=tmp,stdin=sp.PIPE if disk else sp.DEVNULL,stdout=sp.PIPE if disk else log,stderr=log,bufsize=0,start_new_session=bool(disk))
             if disk: disk.monitor(manual)
             try:
+                if native: board.start()
                 end=time.monotonic()+((float("inf") if host_tools.bundled else 1800) if manual else 180 if hmi_mode else 18)
                 marker=b'HMI-END' if hmi_mode else b'MIBLAB-END'
                 started=time.monotonic()
                 while time.monotonic()<end and q.poll() is None:
                     time.sleep(.15)
+                    if native and board.error: raise board.error
                     if manual: live.tick(result)
                     if host_tools.session_expired(result,started): break
                     if disk and manual: disk.poll_close(result,end)
                     console=result/'console.txt'
                     data=console.read_bytes() if console.exists() else b''
+                    if disk and manual: disk.poll_media(q,tmp,result,data)
+                    if native:
+                        if b'J5-STARTUP-TIMEOUT' in data:
+                            raise RuntimeError('J5 failed to reach DSI readiness. See console.txt and j5.log')
+                        board.update(data, v)
                     if disk and (b'LABFS-FAILED' in data or b'LABFS-ERROR:' in data): break
                     if marker in data:
                         if disk and b'LABFS-CLOSED' in data: disk.checkpoint(q,Path(tmp))
@@ -314,7 +372,7 @@ def hmi_status(text,checks):
     last=rest.partition('FINAL-END\n')[0]
     for name,cmd in (
             ('mibmain',r'/j9/bin/j9 .* de\.vw\.mib\.MIBMain'),
-            ('root',r'/tsd/bin/root/tsd\.mibstd2\.cpu\.root -standalone .*'),
+            ('root',r'/tsd/bin/root/tsd\.mibstd2\.cpu\.root -(?:standalone|main=10\.200\.1\.2) .*'),
             ('screen',r'/sbin/screen -c /usr/lib/graphics/iMX6X/graphics\.conf')):
         pattern=re.compile(r'^[ \t]*(\d+) '+cmd+r'[ \t]*$',re.M)
         pids=pattern.findall(first)

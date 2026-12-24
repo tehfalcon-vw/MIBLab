@@ -35,6 +35,14 @@ enum Unit: String, CaseIterable, Identifiable {
     var image: NSImage? { didSet { screen?.image = image } }
     @Published var media = [String:URL]()
     @Published var attached = Set<String>()
+    @Published var inspectingMedia = false
+    @Published var mediaMessage = ""
+    private var mediaRequest: (id:String,slot:String,url:URL?,mode:String)?
+    private struct MediaReply: Decodable {
+        let id: String
+        let error: String
+        let removed: Bool
+    }
     @Published var writable = Set<String>()
     @Published var canEnabled = false
     @Published var dataset = ""
@@ -70,6 +78,7 @@ enum Unit: String, CaseIterable, Identifiable {
     }
     func run() {
         guard task == nil else { return }
+        mediaRequest = nil; mediaMessage = ""; inspectingMedia = false
         phase = .starting
         records = [:]; stage = nil; frames = Scanout(); image = nil; pending = nil; quitSent = false; failure = ""; busy = false
         do {
@@ -145,6 +154,18 @@ enum Unit: String, CaseIterable, Identifiable {
             canStatus = ""
         }
         if canEnabled, let status = try? String(contentsOf:folder.appendingPathComponent("can.status"),encoding:.utf8), status != canStatus { canStatus = status }
+        if let request = mediaRequest {
+            let reply = folder.appendingPathComponent("media-reply.json")
+            if let data = try? Data(contentsOf:reply),
+               let result = try? JSONDecoder().decode(MediaReply.self, from:data), result.id == request.id {
+                mediaRequest = nil
+                mediaMessage = ""
+                if result.error.isEmpty || result.removed {
+                    setMedia(request.slot, result.removed ? nil : request.url, request.mode)
+                }
+                if !result.error.isEmpty { mediaError(result.error) }
+            } else { return }
+        }
         let closing = folder.appendingPathComponent("closing")
         if pending != nil && !fm.fileExists(atPath:closing.path) {
             try? Data().write(to:closing, options:.withoutOverwriting)
@@ -177,6 +198,7 @@ enum Unit: String, CaseIterable, Identifiable {
         guard task === proc else { return }
         displayTimer?.invalidate(); displayTimer = nil
         timer?.invalidate(); timer = nil; task = nil
+        mediaRequest = nil; mediaMessage = ""
         let text = readLog()
         if pending == .exit {
             if quitSent && !text.contains("Saved QNX4") {
@@ -245,32 +267,102 @@ enum Unit: String, CaseIterable, Identifiable {
         alert.addButton(withTitle:"Cancel")
         if alert.runModal() == .alertFirstButtonReturn { stop(.reboot,args:["--clear-odis"]) }
     }
+    nonisolated static func inspectPackage(_ system:String, _ slot:String, _ path:URL, _ device:Bool) -> (Bool,String) {
+        let res = Bundle.main.resourceURL!
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath:"/usr/bin/sandbox-exec")
+        proc.currentDirectoryURL = res.appendingPathComponent("Backend")
+        proc.arguments = ["-p","(version 1)(allow default)(deny network*)",
+                          res.appendingPathComponent("Runtime/bin/python3").path,
+                          "-B","-E","-S","-m","shims.swdl",system,slot,path.path,device ? "device" : "package"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        proc.standardInput = FileHandle.nullDevice
+        do {
+            try proc.run()
+            let output = String(decoding:pipe.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self)
+            proc.waitUntilExit()
+            return (proc.terminationStatus == 0, output.isEmpty ? "Unable to read the selected package." : output)
+        } catch { return (false,error.localizedDescription) }
+    }
+
     func browse(_ slot:String, device:Bool = false, write:Bool = false) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = slot != "install"
-        panel.prompt = slot == "install" ? "Install and restart" : (phase == .idle ? "Mount" : "Mount and restart")
-        panel.message = slot == "install" ? "Select a trusted folder containing apps or startup.d. Guest startup scripts will run at boot." : "Select a mounted USB or SD package, archive or image. The guest receives a read-only package inventory at boot."
+        panel.prompt = slot == "install" ? "Install and restart" : "Inspect"
+        panel.message = slot == "install" ? "Select a trusted folder containing apps or startup.d. Guest startup scripts will run at boot." : "Select a mounted USB or SD package, archive or image. The guest receives a read-only SWDL inventory. You can change it while the VM runs."
         if device {
             panel.message = "The guest can read the entire selected external partition or raw image. Select a dedicated USB or SD package volume or an .img or .raw file. Writes to the source are disabled."
         }
         if write {
             panel.canChooseFiles = false
-            panel.prompt = "Use writable disk"
-            panel.message = "Choose a folder on the USB drive or SD card. MIBLab creates or updates MIBLab-\(slot).qnx4 (16 MiB). Guest files are stored inside this disk. Wait for shutdown before disconnecting."
+            panel.prompt = "Mount writable disk"
+            panel.message = "Choose a folder on the USB drive or SD card. MIBLab creates or updates MIBLab-\(slot).qnx4 (16 MiB). Guest files are stored inside this disk. Eject in MIBLab and wait for the disk to disappear before disconnecting."
         }
         guard panel.runModal() == .OK, let path = panel.url else { return }
-        if write { writable.insert(slot) } else { writable.remove(slot) }
-        if slot == "install" { stop(.reboot,args:["--install",path.path]); return }
-        if device { attached.insert(slot) } else { attached.remove(slot) }
-        media[slot] = path
-        if phase != .idle { stop(.reboot) }
+        if slot != "install" && !write {
+            let target = system, original = task, previous = phase
+            inspectingMedia = true
+            Task {
+                defer { inspectingMedia = false }
+                let (ok, text) = await Task.detached {
+                    Session.inspectPackage(target,slot,path,device)
+                }.value
+                guard target == system, original === task, previous == phase else { return }
+                let alert = NSAlert()
+                alert.messageText = ok ? "Package on " + slot.uppercased() : "Could not read package"
+                alert.informativeText = text
+                if !ok {
+                    alert.addButton(withTitle:"Close")
+                    alert.runModal()
+                    return
+                }
+                alert.informativeText += "\n" + (device ? "The guest can read the entire device." : "SWDL preview only. No toolbox scripts will run.")
+                alert.addButton(withTitle:"Close")
+                alert.addButton(withTitle:"Mount")
+                guard alert.runModal() == .alertSecondButtonReturn, original === task, previous == phase else { return }
+                self.mount(slot,path,device:device,write:false)
+            }
+            return
+        }
+        mount(slot,path,device:device,write:write)
     }
-    func eject(_ slot:String) {
-        attached.remove(slot)
-        writable.remove(slot)
-        media.removeValue(forKey:slot)
-        if phase != .idle { stop(.reboot) }
+    private func mount(_ slot:String, _ path:URL, device:Bool, write:Bool) {
+        if slot == "install" { stop(.reboot,args:["--install",path.path]); return }
+        requestMedia(slot,path,write ? "write" : device ? "device" : "package")
+    }
+    func eject(_ slot:String) { requestMedia(slot,nil,"eject") }
+
+    private func mediaError(_ message:String) {
+        let alert = NSAlert()
+        alert.messageText = "Media change failed"
+        alert.informativeText = message
+        alert.runModal()
+    }
+
+    private func setMedia(_ slot:String, _ url:URL?, _ mode:String) {
+        if mode == "device" && url != nil { attached.insert(slot) } else { attached.remove(slot) }
+        if mode == "write" && url != nil { writable.insert(slot) } else { writable.remove(slot) }
+        media[slot] = url
+    }
+
+    func requestMedia(_ slot:String, _ url:URL?, _ mode:String) {
+        guard changeable, mediaRequest == nil else { return }
+        guard phase == .live, let folder = stage else {
+            setMedia(slot,url,mode)
+            return
+        }
+        let id = UUID().uuidString
+        let variant = unit.standard ? (nav ? "nav" : "plus") : (unit == .audi ? "audi" : "mmx")
+        let request = ["slot":slot,"mode":mode,"id":id,"variant":variant,"path":url?.path ?? ""]
+        do {
+            let target = folder.appendingPathComponent("media-request.json")
+            try JSONEncoder().encode(request).write(to:target,options:.atomic)
+            mediaRequest = (id,slot,url,mode)
+            mediaMessage = (url == nil ? "Ejecting " : "Mounting ") + slot.uppercased() + "…"
+        } catch { mediaError(error.localizedDescription) }
     }
 }
 

@@ -39,8 +39,6 @@ def pixmap(directory):
 
 
 def artifacts(directory):
-    from shims.technisat import j5_bridge
-    yield 'arm/labj5.so',j5_bridge()
     for name, data in prebuilt.java(*prebuilt.JAVA).items():
         yield 'java/' + name + '.class', data
     for name in ('labkey', 'labwait', 'labclose'):

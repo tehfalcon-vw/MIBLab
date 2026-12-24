@@ -19,12 +19,12 @@ offline() {
 mkdir -p "$res/Firmware"
 offline - "$res/Firmware" <<'PYF'
 from pathlib import Path
-import sys,subprocess
+import os,sys,subprocess
 from catalog import ARCHIVES
 from miblab import check_network
 check_network()
 for name in ARCHIVES:
-    source=Path.home()/'Downloads'/name
+    source=Path(os.environ.get('MIBLAB_ARCHIVES',Path.home()/'Downloads'))/name
     destination=Path(sys.argv[1])/name
     subprocess.run(['/bin/cp','-c',source,destination], check=True)
     destination.chmod(0o444)
@@ -32,7 +32,7 @@ PYF
 offline desktop/runtime.py "$res/Runtime"
 offline desktop/plugins.py "$res"
 offline desktop/prebuild.py "$res/Prebuilt"
-cp boot.py catalog.py cycle.py desktop.py display.py review.py formats.py harman.py manual_input.py miblab.py storage.py technisat.py "$res/Backend/"
+cp boot.py catalog.py cycle.py desktop.py display.py review.py formats.py harman.py manual_input.py miblab.py storage.py j5.py technisat.py "$res/Backend/"
 cp desktop/*.json "$res/"
 swiftc -swift-version 5 desktop/{Check,Coding,Session}.swift -o "$tmp/Check"
 cp desktop/*.json "$tmp/"

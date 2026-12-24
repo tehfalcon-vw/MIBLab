@@ -75,15 +75,19 @@ struct Dashboard: View {
                 HStack(spacing:6) {
                     ForEach(["sd1","sd2","usb"],id:\.self) { slot in
                         Menu {
-                            Button(vm.media[slot] == nil ? "Mount…" : "Replace…") { vm.browse(slot) }
-                            Button("Mount writable QNX4 disk…") { vm.browse(slot,write:true) }
-                            Button("Attach entire device read-only…") { vm.browse(slot,device:true) }
+                            if !vm.writable.contains(slot) && !vm.attached.contains(slot) {
+                                Button(vm.media[slot] == nil ? "Inspect or mount…" : "Inspect or replace…") { vm.browse(slot) }
+                            }
+                            if vm.media[slot] == nil {
+                                Button("Mount writable QNX4 disk…") { vm.browse(slot,write:true) }
+                                Button("Attach entire device read-only…") { vm.browse(slot,device:true) }
+                            }
                             if let url = vm.media[slot] {
                                 Button("Eject " + url.lastPathComponent) { vm.eject(slot) }
                             }
                         } label: {
                             Label(slot.uppercased() + (vm.media[slot] == nil ? "" : " •"),systemImage:slot == "usb" ? "externaldrive" : "sdcard")
-                        }.fixedSize().help(vm.media[slot]?.path ?? "Mount a read-only update package")
+                        }.disabled(vm.inspectingMedia || !vm.mediaMessage.isEmpty || !vm.changeable).fixedSize().help(vm.media[slot]?.path ?? "Mount a read-only update package")
                     }
                     if vm.phase != .idle {
                         Divider().frame(height:20)
@@ -123,7 +127,7 @@ struct Dashboard: View {
                 ForEach(vm.media.keys.sorted(), id:\.self) { slot in
                     Text(slot.uppercased() + (vm.writable.contains(slot) ? " (RW)  " : vm.attached.contains(slot) ? " (device)  " : "  ") + (vm.media[slot]?.lastPathComponent ?? "")).lineLimit(1).truncationMode(.middle)
                 }
-                if vm.media.isEmpty { Text(vm.phase == .idle ? "No media mounted" : "Click to tap  ·  Drag to swipe") }
+                if !vm.mediaMessage.isEmpty { Text(vm.mediaMessage) } else if vm.inspectingMedia { Text("Inspecting package…") } else if vm.media.isEmpty { Text(vm.phase == .idle ? "No media mounted" : "Click to tap  ·  Drag to swipe") }
             }.font(.caption).foregroundStyle(.secondary).padding(.horizontal,22).frame(height:34)
             Text("developed by Teh Falcon")
                 .font(.caption2).foregroundStyle(.secondary)

@@ -12,6 +12,10 @@ while kill -0 "$child"; do
             sleep 12
             on -p 25 /extbin/apps/bin/keysim 8 R
             ;;
+        30|31|32|33|34|35|36|37|38|40|41)
+            lab_op=$lab_key
+            . /labfs/media.sh
+            continue ;;
         98) echo 1 >/tmp/miblab.touch; continue ;;
         99) break ;;
         [1-9]|1[0-6]|19|20)

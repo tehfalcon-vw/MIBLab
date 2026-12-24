@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+export PATH=/opt/homebrew/bin:/usr/bin:/bin
+exec /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)' /opt/homebrew/bin/python3 -B -E -s j5.py "$@"

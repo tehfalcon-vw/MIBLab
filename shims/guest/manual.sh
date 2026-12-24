@@ -7,6 +7,10 @@ while true; do
         /labgl/labkey >/tmp/miblab.coords
         lab_button=$?
         case "$lab_button" in
+            30|31|32|33|34|35|36|37|38|40|41)
+                lab_op=$lab_button
+                . /labfs/media.sh
+                continue ;;
             98) echo 1 >/tmp/miblab.touch; continue ;;
             99) break ;;
             0) lab_event= ;;

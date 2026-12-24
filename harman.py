@@ -286,6 +286,7 @@ def probe(part, *, result=None, overlay=None, check_services=False, profile_name
                     time.sleep(.1)
                     uart=folder/'uart.log'
                     serial=uart.read_bytes() if uart.exists() else b''
+                    if disk and manual: disk.poll_media(proc,folder,result,serial)
                     if graphics:
                         if state: state.tick(serial)
                         live.tick(result)

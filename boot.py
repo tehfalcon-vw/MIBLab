@@ -217,6 +217,7 @@ def boot(variant,mode,script=None,disk=None,display=False,*,overlay=None,result=
                         published=publish(result,published)
                     path=directory/'uart.log'
                     data=path.read_bytes() if path.exists() else b''
+                    if fs and live(): fs.poll_media(proc,directory,result,data)
                     if display and software_gl():
                         checkpoints.update(data)
                     if fs and (b'LABFS-FAILED' in data or b'LABFS-ERROR:' in data): break

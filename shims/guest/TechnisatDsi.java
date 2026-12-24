@@ -93,7 +93,7 @@ public final class TechnisatDsi extends Thread implements InvocationHandler {
 
     public static void main(String[] args) throws Exception {
         // StartDomainsOperation reads this once before workshop startup.
-        if (new java.io.File("/labmedia/native").length() > 1)
+        if (new java.io.File("/labmedia/native").isFile())
             System.getProperties().put("domainTimeout", "5000");
         if (new java.io.File("/labgl/manual.sh").exists())
             ((Thread)Class.forName("TouchBridge").newInstance()).start();

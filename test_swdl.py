@@ -49,6 +49,25 @@ class MediaTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 swdl.safe_path(name)
 
+    def test_zip_relative_source_inside_package(self):
+        import zipfile
+        archive = self.root/'package.zip'
+        with zipfile.ZipFile(archive, 'w') as z:
+            z.writestr('wrapper/metainfo2.txt',
+                       '[common]\nRelease=tool\n[Launcher\\version\\0\\default\\File]\n'
+                       'Source=../../MIB\nFileSize=3\n')
+            z.writestr('wrapper/Launcher/version/MIB', b'abc')
+        self.assertIn('1 of 1', swdl.preview('vw', 'sd1', archive))
+        entry = swdl.inspect(archive, 'mmx')[1]['files'][0]
+        self.assertEqual(entry['file'], 'Launcher/version/MIB')
+
+    def test_manifest_root_boundary(self):
+        for bad in ('../../outside', '/absolute', 'C:/absolute', r'..\..\file'):
+            with self.assertRaises(ValueError):
+                swdl.manifest_file(['component'], bad)
+        with self.assertRaises(ValueError):
+            swdl.manifest_file(['..', 'component'], 'file')
+
     def test_projection(self):
         self.fixture('one','test" script#')
         swdl.media['sd1'] = swdl.inspect(self.root,'nav')
@@ -96,3 +115,59 @@ class MediaTests(unittest.TestCase):
             run.return_value = plistlib.dumps({**info,key:value})
             with self.assertRaises(ValueError):
                 swdl.external_partition(volume)
+
+    def test_live_slot_acknowledgement(self):
+        from shims.hotplug import Bus
+        from types import SimpleNamespace
+        import json
+        self.fixture('card')
+        folder = self.root/'vm'
+        folder.mkdir()
+        bus = Bus(SimpleNamespace(platform='harman'), ['-M','virt','-m','3072'])
+        request = self.root/'media-request.json'
+        reply = self.root/'media-reply.json'
+        serial = b'LABMEDIA-OK-40\n'
+        for number, mode in enumerate(('package','eject'), 1):
+            request.write_text(json.dumps(dict(slot='usb', variant='mmx',mode=mode,
+                                               path=str(self.root/'card'), id=str(number))))
+            bus.poll(None,folder,self.root,serial)
+            packet = (folder/'media.packet').read_bytes()
+            self.assertEqual(packet[0],40)
+            self.assertEqual(packet[1:5],packet[-4:])
+            self.assertEqual(packet[5],int(mode=='package'))
+            self.assertEqual('usb' in swdl.media,mode=='eject')
+            bus.poll(None,folder,self.root,serial)
+            self.assertIsNotNone(bus.pending)
+            (folder/'media.packet').unlink()
+            serial += b'LABMEDIA-OK-40\n'
+            bus.poll(None,folder,self.root,serial)
+            self.assertEqual(json.loads(reply.read_text())['error'],'')
+            self.assertEqual('usb' in swdl.media,mode=='package')
+
+    def test_failed_insert_leaves_existing_media(self):
+        from shims.hotplug import Bus
+        from types import SimpleNamespace
+        import json
+        self.fixture('card')
+        swdl.media['sd1'] = swdl.inspect(self.root/'card','mmx')
+        bus = Bus(SimpleNamespace(platform='technisat'), [])
+        req = dict(slot='sd1',mode='package',path=str(self.root/'missing'),variant='mmx',id='1')
+        (self.root/'media-request.json').write_text(json.dumps(req))
+        bus.poll(None,self.root,self.root,b'')
+        self.assertTrue(json.loads((self.root/'media-reply.json').read_text())['error'])
+        self.assertEqual(swdl.media['sd1'][1]['release'],'demo')
+
+    def test_block_reader_rollback(self):
+        from shims.hotplug import Bus
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        path = self.root/'test.img'
+        path.write_bytes(bytes(512))
+        bus = Bus(SimpleNamespace(platform='technisat'), [])
+        bus.qmp = Mock(side_effect=[{},RuntimeError('no port'),{}])
+        with self.assertRaises(RuntimeError):
+            bus.plug('sd2',path)
+        calls = bus.qmp.call_args_list
+        self.assertEqual([c.args[0] for c in calls],['blockdev-add','device_add','blockdev-del'])
+        self.assertTrue(calls[0].args[1]['read-only'])
+        self.assertEqual(calls[1].args[1]['bus'],'usb-bus.1')

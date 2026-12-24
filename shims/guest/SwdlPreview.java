@@ -8,8 +8,8 @@ public final class SwdlPreview extends Thread implements InvocationHandler {
     private final Vector queue = new Vector();
     private final Object[] handlers = new Object[4];
     private final String[] kinds = {"DeviceInfo","Progress","Logging","Selection"};
-    private final String[] release = new String[6];
-    private final String[][] components = new String[6][];
+    private String[] release = new String[6];
+    private String[][] components = new String[6][];
     private int[] media;
     private int selected;
     private boolean audi;
@@ -21,22 +21,47 @@ public final class SwdlPreview extends Thread implements InvocationHandler {
         m.setAccessible(true);
         return m.invoke(o,new Object[0]);
     }
-    private void load() throws Exception {
-        DataInputStream in=new DataInputStream(new FileInputStream("/labmedia/native"));
+    private int generation;
+    private final File change = new File("/tmp/labmedia.native");
+    // QNX /tmp may expose a copy while in progress. Decode into locals
+    // and publish only complete snapshots with matching sequence trailers.
+    private boolean load(boolean hot) throws IOException {
+        if(hot && change.length()<9)return false;
+        DataInputStream in=new DataInputStream(new FileInputStream(hot?change.getPath():"/labmedia/native"));
         try {
-            media=new int[in.readUnsignedByte()];
-            for(int i=0;i<media.length;i++) {
-                int id=media[i]=in.readUnsignedByte();
-                release[id]=in.readUTF();
-                components[id]=new String[in.readUnsignedShort()];
-                for(int j=0;j<components[id].length;j++) components[id][j]=in.readUTF();
+            int next=hot?in.readInt():0;
+            if(hot && next<=generation)return false;
+            int[] ids=new int[in.readUnsignedByte()];
+            String[] names=new String[6];
+            String[][] parts=new String[6][];
+            for(int i=0;i<ids.length;i++) {
+                int id=ids[i]=in.readUnsignedByte();
+                if(id<3 || id>5 || names[id]!=null)throw new IOException("Invalid media id");
+                names[id]=in.readUTF();
+                parts[id]=new String[in.readUnsignedShort()];
+                for(int j=0;j<parts[id].length;j++) parts[id][j]=in.readUTF();
             }
+            if(hot && in.readInt()!=next)return false;
+            media=ids;
+            release=names;
+            components=parts;
+            selected=0;
+            generation=next;
+            return true;
+        } catch(EOFException partial) {
+            if(!hot)throw partial;
+            return false;
         } finally {in.close();}
+    }
+    private void refresh() throws Exception {
+        if(!load(true))return;
+        sources();
+        System.out.println("PREVIEW-HOT ".concat(String.valueOf(generation)));
     }
     public static synchronized void attach(Object manager) throws Exception {
         if(instance!=null)return;
         SwdlPreview p=new SwdlPreview();
-        p.load();
+        p.load(false);
         p.audi=manager!=null;
         p.target=manager;
         if(p.audi)p.bind();
@@ -100,6 +125,7 @@ public final class SwdlPreview extends Thread implements InvocationHandler {
             respond(3,name,new Object[]{num(r==null?8:1),"",r==null?new String[0]:new String[]{r}});
         } else if(name.equals("setRelease") && selected>=3 && selected<=5 && release[selected]!=null)
             respond(3,name,new Object[]{num(1),release[selected]});
+        else if(name.equals("setRelease"))respond(3,name,new Object[]{num(8),""});
         else if(name.equals("getUserDefinedAllowed"))respond(3,name,new Object[]{Boolean.TRUE});
         else if(name.equals("abortSetMedium")||name.equals("abortSetRelease"))respond(3,name,new Object[0]);
         else if(name.equals("getDevices")){
@@ -117,6 +143,7 @@ public final class SwdlPreview extends Thread implements InvocationHandler {
         try {
             if(!audi)vw();
             Thread.sleep(300);
+            load(true);
             sources();
             if(!audi){
                 // Announce SWDL_DOMAIN_AVAILABLE only after the workshop
@@ -130,11 +157,15 @@ public final class SwdlPreview extends Thread implements InvocationHandler {
         } catch(Throwable e){failure(e);return;}
         while(true) {
             try {
-                Object[] req;
+                Object[] req=null;
                 synchronized(queue){
-                    while(queue.size()==0)queue.wait();
-                    req=(Object[])queue.elementAt(0);queue.removeElementAt(0);
+                    if(queue.size()==0)queue.wait(350);
+                    if(queue.size()>0){
+                        req=(Object[])queue.elementAt(0);queue.removeElementAt(0);
+                    }
                 }
+                refresh();
+                if(req==null)continue;
                 Thread.sleep(100);
                 handle((String)req[0],(Object[])req[1]);
             } catch(Throwable e){failure(e);}

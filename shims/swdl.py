@@ -10,13 +10,13 @@ LIMIT = 4 << 20
 records = {}
 media = {}
 blocks = {}
-LEDGER = ('Project mounted package metadata at boot. The SWDL DSI and removable '
+LEDGER = ('Project the startup inventory. The desktop media bus refreshes native SWDL over labkey, mounts devb-ram cards and manages read-only QMP readers at runtime. The SWDL DSI and removable '
           'controllers are absent. Add a read-only GEM source browser and the stock '
           'manual preference. No install action. Optional block devices are logged in swdl-blocks.json.')
 
 
 NATIVE = ('SwdlPreview.class supplies missing DSISwdlSelection, DSISwdlDeviceInfo, '
-          'DSISwdlProgress and DSISwdlLogging through isolated proxies. Only /labmedia/native '
+          'DSISwdlProgress and DSISwdlLogging through isolated proxies. Only the initial and live '
           'media, releases and component names are returned. No installation delegate.')
 VW = NATIVE + (' Bind AslTargetCarWorkshopDownload and publish SWDL domain 1698 '
                'after registration via TouchBridge service entry.')
@@ -88,8 +88,32 @@ def parse(data):
     return sections
 
 
-def inspect(source, variant):
-    sizes, manifests = index(source)
+def manifest_file(directory, name):
+    """Resolve relative references in the package index, never on the host."""
+    base = list(safe_path('/'.join(directory)).parts)
+    ref = PurePosixPath(name.replace('\\', '/'))
+    if ref.is_absolute() or ':' in name or not ref.parts or ref.name == '..':
+        raise ValueError('Invalid manifest file reference')
+    for segment in ref.parts:
+        if segment == '..':
+            if not base:
+                raise ValueError('Manifest reference leaves the package')
+            base.pop()
+        else:
+            base.append(segment)
+    return PurePosixPath(*base)
+
+
+def inspect(source, variant, *, device=False):
+    try:
+        sizes, manifests = index(source)
+    except subprocess.CalledProcessError:
+        # An unrecognized filesystem is still a valid raw QEMU device.
+        if device and source.is_file():
+            return None
+        raise
+    if device and not manifests:
+        return None
     choices = []
     for path,data in manifests.items():
         sections = parse(data)
@@ -109,7 +133,7 @@ def inspect(source, variant):
         parts = section.split(chr(92))
         if parts[-1].lower().startswith("filter:"): parts.pop()
         if len(parts)<2: continue
-        file = safe_path('/'.join(parts[:-1]+[name]))
+        file = manifest_file(parts[:-1], name)
         entry = PurePosixPath(path).parent/file
         actual = sizes.get(str(entry).casefold())
         expected = int(fields['filesize'])
@@ -132,7 +156,9 @@ def configure(args):
     for slot in SLOTS:
         path = getattr(args,slot)
         if path:
-            media[slot] = inspect(path.resolve(),args.variant)
+            entry = inspect(path.resolve(),args.variant,device=slot in blocks and host_tools.bundled)
+            if entry:
+                media[slot] = entry
 
 
 def label(text):
@@ -171,7 +197,7 @@ def page(high):
     return text.encode('ascii'),data
 
 
-def guest(folder,high=False):
+def inventory(media):
     def string(s):
         data=re.sub('[^a-zA-Z0-9 ._()+:/-]', '_',s)[:80].encode('ascii')
         return len(data).to_bytes(2,'big')+data
@@ -182,7 +208,11 @@ def guest(folder,high=False):
         devices=sorted(set(f['component'] for f in r['files']))
         native.extend(len(devices).to_bytes(2,'big'))
         for dev in devices: native.extend(string(dev))
-    yield 'labmedia/native',bytes(native),''
+    return bytes(native)
+
+
+def guest(folder,high=False):
+    yield 'labmedia/native',inventory(media),''
     yield from odis.guest()
     for key, value in records.items():
         yield 'labmedia/'+key,value,''
@@ -259,6 +289,8 @@ def block_args(slot, source, sabrelite):
 
 
 def attach(cmd, result, sabrelite=False):
+    if host_tools.bundled and '-qmp' in cmd:
+        return  # Desktop USB readers are managed by the live media bus.
     audit = {}
     for slot,source in blocks.items():
         args = block_args(slot,source,sabrelite)
@@ -266,3 +298,32 @@ def attach(cmd, result, sabrelite=False):
         cmd.extend(args)
     if audit:
         (result/'swdl-blocks.json').write_text(json.dumps(audit,indent=2))
+
+
+def preview(system, slot, source, device=False):
+    from desktop import SYSTEMS
+    variant = SYSTEMS[system][1]
+    if device:
+        block_args(slot, source, system.startswith('ts-'))
+    entry = inspect(source, variant, device=device)
+    if entry is None:
+        return 'Read-only device. No SWDL package was detected. File access depends on the guest drivers.'
+    _, report = entry
+    files = report['files']
+    components = sorted(set(f['component'] for f in files))
+    matches = sum(f['status'] == 'ok' for f in files)
+    return (f"{report['release']}\n" + ', '.join(components[:12]) +
+            f"\n{matches} of {len(files)} listed file sizes match. "
+            "This check does not verify compatibility or signatures.")
+
+
+if __name__ == '__main__':
+    import sys
+    from miblab import check_network
+    check_network()
+    system, slot, path, mode = sys.argv[1:]
+    try:
+        print(preview(system, slot, Path(path).resolve(), mode == 'device'))
+    except (ValueError, OSError, subprocess.SubprocessError, KeyError) as exc:
+        print(str(exc)[:300])
+        sys.exit(1)

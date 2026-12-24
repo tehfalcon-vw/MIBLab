@@ -4,7 +4,7 @@ from formats import ifs
 from storage import volume
 
 
-def prepare(raw,items,hmi_mode=False,reserve=False):
+def prepare(raw,items,hmi_mode=False,reserve=False,*,ipc_command=None):
     image=bytearray(raw[8:])
     if image[0x1c01c:0x1c020]!=b'\xff'*4: raise ValueError('Unexpected private base')
     struct.pack_into('<I',image,0x1c01c,0xa00000)
@@ -44,15 +44,18 @@ def prepare(raw,items,hmi_mode=False,reserve=False):
         image[at:at+len(config)]=config
         command=command.replace(b'on /j9/bin/j9 ',b'on /j9/bin/labj9 ')
         command+=b'; /bin/ksh /proc/boot/tsd.lab'
+    if ipc_command is not None:
+        command=ipc_command
     args=(b'/bin/ksh\0ksh\0-c\0'+command+b'\0PATH=/bin:/usr/bin:/sbin:/usr/sbin\0'
           b'LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/j9/bin:/tsd/hmi/ifs\0SYSNAME=nto\0')
     n=(12+len(args)+3)&~3
     rec=struct.pack('<H8xBB',n,3,3)+args
     # Keep the loader, banner, logger, pipe and primary serial driver.
     new=script[:132]+script[696:792]+script[828:948]+rec.ljust(n,b'\0')
+    if len(new)>len(script): raise ValueError("Boot command exceeds script space")
     image=image.replace(script,new.ljust(len(script),b'\0'))
     start=struct.unpack_from('<I',image,32)[0]
-    if hmi_mode:
+    if hmi_mode or ipc_command is not None:
         # Keep all boot file positions intact. Relocate the directory after the
         # old image to make room for the application tree and its dependencies.
         end,pos=struct.unpack_from('<II',image,start+12)
