@@ -1,6 +1,6 @@
 # MIBLab on macOS
 
-Open MIBLab.app in your Applications folder. This local Apple silicon build includes QEMU ARM, Python, 7-Zip, ANGLE, SwiftShader and precompiled guest shims. It runs the backend under macOS network denial and checks the block before loading firmware. The installed 1.4 bundle includes four read-only firmware archives under Contents/Resources/Firmware. The installed app does not use Downloads. Keep this personal bundle local.
+Open MIBLab.app in your Applications folder. This local Apple silicon build includes QEMU ARM, Python, 7-Zip, ANGLE, SwiftShader and precompiled guest shims. It runs the backend under macOS network denial and checks the block before loading firmware. The installed 1.4.1 bundle includes four read-only firmware archives under Contents/Resources/Firmware. The installed app does not use Downloads. Keep this personal bundle local.
 
 | System | Archive |
 |---|---|
@@ -13,11 +13,11 @@ TechniSat also uses the Delphi package for its QNX4 driver and vehicle artwork. 
 
 ## Installing the compiled release
 
-Download the three MIBLab-1.4-arm64.tar files ending in .part-aa, .part-ab and .part-ac and Extract-MIBLab.sh from the private release. Save them in the same empty directory and keep the original names. Allow 5 GB for extraction in addition to the downloads. From Terminal in that directory, run
+Download the three MIBLab-1.4.1-arm64.tar files ending in .part-aa, .part-ab and .part-ac and Extract-MIBLab.sh from the [1.4.1 release](https://github.com/tehfalcon-vw/MIBLab/releases/tag/v1.4.1). Save them in the same empty directory and keep the original names. Allow 5 GB for extraction in addition to the downloads. From Terminal in that directory, run
 
     bash Extract-MIBLab.sh
 
-The script checks all three SHA-256 digests, extracts the bundle, verifies its Developer ID signature and runs a Gatekeeper assessment. Drag the resulting MIBLab.app to Applications. The full private release includes the four firmware archives and Apple's notarization ticket. Keep the bundle intact. Re-signing it or changing its contents can invalidate the notarization.
+The script checks all three SHA-256 digests, extracts the bundle, verifies its Developer ID signature and runs a Gatekeeper assessment. Drag the resulting MIBLab.app to Applications. The full release includes the four firmware archives and Apple's notarization ticket. Keep the bundle intact. Re-signing it or changing its contents can invalidate the notarization.
 
 The hardened runtime requires an absolute path for QEMU's plugin. All three launchers resolve the temporary session directory before passing the signed plugin to QEMU.
 

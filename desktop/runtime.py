@@ -28,6 +28,17 @@ def load_commands(binary):
             yield cmd[1], value[1]
 
 
+def sevenzip_binary():
+    # Homebrew's bin/7zz can be a shell wrapper with an absolute Cellar path.
+    # Resolve the bin symlink first so libexec belongs to the same keg.
+    source = Path(shutil.which('7zz') or '7zz').resolve(strict=True)
+    with source.open('rb') as stream:
+        if stream.read(2) == b'#!':
+            source = (source.parent.parent / 'libexec/7zz').resolve(strict=True)
+    run('/usr/bin/lipo', '-verify_arch', 'arm64', source)
+    return source
+
+
 class Bundle:
     def __init__(self, root):
         self.root = root
@@ -108,7 +119,7 @@ def build(dest):
         qemu = Path(shutil.which('qemu-system-arm') or 'qemu-system-arm').absolute()
         bundle.add(qemu.parent.parent / 'lib/liblzo2.dylib', bundle.root / 'lib/liblzo2.dylib')
         bundle.add(qemu, bundle.root / 'bin/qemu-system-arm')
-        bundle.add(Path(shutil.which('7zz') or '7zz'), bundle.root / 'bin/7zz')
+        bundle.add(sevenzip_binary(), bundle.root / 'bin/7zz')
         from j5 import build_plugins
         with tempfile.TemporaryDirectory() as build_dir:
             build_plugins(build_dir)
