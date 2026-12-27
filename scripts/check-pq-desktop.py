@@ -13,7 +13,7 @@ from j5 import validate, validate_dsp, validate_services, validate_endurance
 
 
 from shims.gl.capture import regions
-from technisat import (J9_LOG, serial_identity, AM_1170_CONTROLS, AM_1170_COMPACT,
+from technisat import (J9_LOG, serial_identity, pq_board_coding, AM_1170_CONTROLS, AM_1170_COMPACT,
                        AM_1170_SCALE, AM_1170_NAR_SCALE)
 from shims import pq_disk
 
@@ -73,9 +73,23 @@ def audio_client_errors(board):
     return []
 
 
+def applied_coding(console):
+    """Use the same complete ASL record for diagnosis and AM channel spacing."""
+    # On Plus, J9 appended its 11-digit startup timestamp directly to
+    # the last coding byte. Only split a full known record followed by
+    # the complete diagnostic line. Never truncate an arbitrary hex run.
+    if re.search(r'LAB-CODING-APPLIED [0-9A-F]{50}\d', console):
+        expected = pq_board_coding(True, {}).hex().upper()
+        suffix = (r'(?=\d{11} +ERROR )' + J9_LOG +
+                  r'DIAGNOSTIC data ns/key \d+/\d+ invalid length: 0\r?$')
+        console = re.sub(r'^(LAB-CODING-APPLIED ' + expected + ')' + suffix,
+                         r'\1', console, flags=re.M)
+    return re.findall(r'LAB-CODING-APPLIED ([0-9A-F]{50})(?![0-9A-F])', console)
+
+
 def nar_coding_errors(console):
     """Verify ASL accepted both bands, including on a saved-station restart."""
-    applied = re.findall(r'LAB-CODING-APPLIED ([0-9A-F]{50})(?![0-9A-F])', console)
+    applied = applied_coding(console)
     if len(applied) != 1 or bytes.fromhex(applied[0])[9] != 0x22:
         return ['missing or different ASL NAR tuner coding']
     if 'BAND_SETTINGS_FM_TUNER_NAR (2)' not in console:
@@ -935,7 +949,7 @@ def check(folder, extended=False, peripherals=False, restored=False, radio_cycle
             traced = 'board.dylib J5e.Radio DigitalBandScan_Init' in shims
             # Select the expected AM step from diagnosis, never by
             # inferring a convenient band plan from the scan itself.
-            coding = re.findall(r'LAB-CODING-APPLIED ([0-9A-F]{50})(?![0-9A-F])', imx)
+            coding = applied_coding(imx)
             nar_am = bool(coding and bytes.fromhex(coding[-1])[9] >> 4 == 2)
             errors += scan_gaps(scan, sweeps, require_list=traced, nar_am=nar_am)
             if 'board.dylib J5e.Radio FM timing' in shims:

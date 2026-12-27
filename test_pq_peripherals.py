@@ -31,6 +31,24 @@ class Peripherals(unittest.TestCase):
                         coding.replace('852212', '851112') + fm):
             self.assertTrue(check(invalid))
 
+    def test_interleaved_asl_coding_and_diagnostic(self):
+        import runpy
+        from technisat import pq_board_coding
+        suite = runpy.run_path(str(Path(__file__).parent / 'scripts/check-pq-desktop.py'))
+        record = pq_board_coding(True, {}).hex().upper()
+        marker = 'LAB-CODING-APPLIED ' + record
+        error = ('38831000000  ERROR [0x1, 0x400000, 0xe6c15f22] '
+                 'DIAGNOSTIC data ns/key 52166966/209 invalid length: 0\r\n')
+        fm = 'BAND_SETTINGS_FM_TUNER_NAR (2)'
+        self.assertEqual(suite['applied_coding'](marker + error), [record])
+        check = suite['nar_coding_errors']
+        self.assertFalse(check(marker + error + fm))
+        for invalid in (marker + '0' + error, marker[:-1] + error, marker + error[:24],
+                        marker + '12345678901', marker + error + marker + error,
+                        marker.replace('852212', '851112') + error):
+            with self.subTest(invalid=invalid):
+                self.assertTrue(check(invalid + fm))
+
     def test_fm_replay_needs_both_receivers(self):
         import runpy
         match = runpy.run_path(str(Path(__file__).parent / 'scripts/test-pq-appkit.py'))['fm_match']

@@ -31,6 +31,8 @@ New or reset P0478T desktop profiles use North American FM and AM. On the US pac
 
 [desktop.py](desktop.py) creates `desktop.tuner` with `NAR` in the locked profile directory on first use of the default board. The marker survives Restart. A pre-existing QNX4 or QNX6 volume, EEPROM or profile JSON without that marker retains the earlier region. Forcing the new region on a restored Nav volume caused the original ASL band-change handler to replace 1170 AM with 540 AM. The long coding editor displays defaults for the detected profile generation. Explicit user coding always takes priority. Restoring default coding preserves that generation. Changing a tuner region manually can reset station memory. Reset erases the selected profile and starts fresh, including the new band plan.
 
+The release checker uses the ASL coding record for the AM channel spacing. In two Plus sessions a J9 diagnostic timestamp followed the last hex digit on the same console line. The checker separates the timestamp only after the full 25-byte default record and only with the complete diagnostic. It still verifies the stock FM region separately. Replaying 309 saved sessions recovered both records and preserved all 181 previously parsed records.
+
 ### Reproduce a cold boot and restart
 
 From this checkout on macOS, use the application built from the same sources as the test. The runner creates a new private work directory below `~/.miblab-desktop`. It checks network denial before each launch. It never uses the app's existing profiles or any physical media.
