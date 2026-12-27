@@ -51,6 +51,30 @@ class TechnisatTest(unittest.TestCase):
                 uart = f'SNAPSHOT\n{first}\nFINAL-PROCESSES\n{row}\nFINAL-END\n'
                 self.assertEqual(technisat.serial_identity(uart, 'mibmain'), ok)
 
+    def test_declaration_warning_between_j9_command_chunks(self):
+        row = '  234567 /j9/bin/j9 ' + 'x'*1080 + 'y'*1100 + ' de.vw.mib.MIBMain'
+        warning = ('37457000000   WARN [0x1, 0x20, 0xe6c15f22] Could not load declaration data for '
+                   'module Test, peristableId = 1( namespace = 5060, key = 8573157376) \n'
+                   'Using defaults values instead! Cause: Invalid data for NS=5060, key=0 cause=data is null')
+        log = '37923000000   INFO [0x1, 0x1, 0xe6c15f22] startup'
+        nested = '00:00:31.511\t[Error]\t[iMX6.tsd.display.Window]\ttest'
+        marker = log + 'TS-PERSISTENCE-EMPTY\n'
+        for record, ok in [(warning, True), (warning.replace('\n', '\n\n'), True),
+                           (warning+nested+'\n', True), (marker, True),
+                           (warning+nested.replace('iMX6.', 'other.')+'\n', False),
+                           (marker.replace('-EMPTY', '-UNKNOWN'), False),
+                           (warning.replace('NS=5060', 'NS=5051')+nested+'\n', False),
+                           (warning.replace('NS=5060', 'NS=5057'), False),
+                           (warning.splitlines()[1], False), (warning+' garbage', False),
+                           (warning+'\nunrelated', False), (warning+'\n'+row, False)]:
+            gap = record+'\n'+log+'\n'+warning+'\n'
+            split = row[:1024]+gap+row[1024:2048]+log+row[2048:]
+            for first, last in ((split, row), (row, split)):
+                text = f'SNAPSHOT\n{first}\nFINAL-PROCESSES\n{last}\nFINAL-END\n'
+                self.assertEqual(technisat.serial_identity(text, 'mibmain'), ok)
+                for source, change in (('234567','234568'), ('yyy','yzy')):
+                    self.assertFalse(technisat.serial_identity(text.replace(source,change,1), 'mibmain'))
+
     def test_delayed_logger_terminator_at_second_pidin_boundary(self):
         row = ' 1122318 /j9/bin/j9 ' + 'A'*1030 + 'B'*1070 + ' de.vw.mib.MIBMain'
         log = '57232808166   INFO [0x40000, 0x2, 0xbbad0b83] DM I enterView'

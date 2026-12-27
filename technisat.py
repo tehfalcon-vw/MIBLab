@@ -488,6 +488,13 @@ PROCESS_COMMANDS = {'mibmain': r'/j9/bin/j9 .* de\.vw\.mib\.MIBMain',
                'root': r'/tsd/bin/root/tsd\.mibstd2\.cpu\.root -(?:standalone|main=10\.200\.1\.2) .*'}
 
 
+# The second line has no timestamp. Both lines must name the same namespace.
+DECLARATION_WARNING = (
+    r'Could not load declaration data for module [^,\n]+,'
+    r' [^\n]* namespace = (\d+), key = \d+\) *\r*\n\n?'
+    r'Using defaults values instead! Cause: Invalid data for NS=\1, key=\d+ cause=data is null')
+
+
 def j9_identity(initial, final, log):
     """Require exactly one J9 command in each sample, with one intact reference.
 
@@ -533,7 +540,12 @@ def j9_identity(initial, final, log):
         if gap == '\n' and open_record:
             open_record = False
         elif gap:
-            lines = gap.removeprefix('\n').splitlines()
+            # Limit normalization to the gap between exact command chunks.
+            # A nested UART writer contributes its own extra line ending.
+            imx = r'\d\d:\d\d:\d\d\.\d{3}\t\[Error\]\t\[iMX6\.[\w.]+\]\t.+'
+            record = rf'^{log}(?:{DECLARATION_WARNING}(?:{imx}\n)?|.+TS-PERSISTENCE-EMPTY\n)$'
+            lines = re.sub(record, lambda m: m[0].replace('\n', ' '),
+                           gap.removeprefix('\n'), flags=re.M).splitlines()
             if not lines or not re.match(log, lines[0]):
                 return False
             if any(not re.match(log, line) and not line.startswith(
@@ -558,11 +570,8 @@ def serial_identity(text, name):
     # J9 also emits a two-line persistence warning. Its second line can
     # run straight into pidin. Match both lines including the namespace,
     # then restore only the lost record boundary before the PID field.
-    warning = re.compile(
-        '^' + log + r'Could not load declaration data for module [^,\n]+,'
-        r' [^\n]* namespace = (\d+), key = \d+\) *\r*\n\n?'
-        r'Using defaults values instead! Cause: Invalid data for NS=\1, key=\d+ cause=data is null'
-        r'(?=[ \t]+\d+ /(?:sbin/screen |tsd/bin/root/|j9/bin/j9 ))', re.M)
+    warning = re.compile('^' + log + DECLARATION_WARNING
+                         + r'(?=[ \t]+\d+ /(?:sbin/screen |tsd/bin/root/|j9/bin/j9 ))', re.M)
     initial = warning.sub(r'\g<0>\n', initial)
     final = warning.sub(r'\g<0>\n', final)
     if name == 'mibmain':
