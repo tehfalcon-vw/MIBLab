@@ -15,17 +15,21 @@ Substitute `nav` for `plus` on either standard platform. In a completed cycle op
 
 ### VW vehicle settings and persistent storage
 
-Interactive `--window` and `--live` boots use a profile called `default` unless you select `--fresh` or specify another name. Each firmware and hardware variant gets its own QNX4 disk. A Delphi Plus profile cannot change a Nav or TechniSat disk with the same name. Close the viewer and wait for **Saved QNX4** before starting the same profile again. A forced exit discards guest changes since the last save.
+Interactive `--window` and `--live` boots use a profile called `default` unless you select `--fresh` or specify another name. Each firmware and hardware variant gets its own profile disk. A Delphi Plus profile cannot change a Nav or TechniSat disk with the same name. Close the viewer and wait for **Saved QNX6** on Technisat or **Saved QNX4** elsewhere before starting the same profile again. A forced exit discards guest changes since the last save.
 
 | Firmware | Interactive example | Profile disk under the local work directory |
 |---|---|---|
 | Delphi | `./scripts/lab boot plus --window --profile demo` | `delphi/profiles/plus/demo.qnx4` |
-| TechniSat | `./scripts/lab technisat-hmi plus --window --profile demo` | `technisat/profiles/plus/demo.qnx4` |
+| TechniSat | `./scripts/lab technisat-hmi plus --window --profile demo` | `technisat/profiles/plus/demo.qnx6` |
 | VW Harman | `./scripts/lab harman mmx --window --profile demo` | `harman/profiles/P3659_2/demo.qnx4` |
 
 Use `nav` instead of `plus` for either navigation variant. For the vehicle controls see [Delphi](DELPHI_SETTINGS.md), [TechniSat](TECHNISAT.md) and [VW Harman](VW_SETTINGS.md). The launchers simulate selected vehicle services. A setting controls only the guest. Other vehicle functions can remain unavailable without their ECUs.
 
-For a repeatable two-boot check run `python3 scripts/check-vw-profile.py technisat-plus`. Other targets are `technisat-nav`, `delphi-plus`, `delphi-nav` and `vw-harman`. The test creates a unique profile, installs the example once, checks both guest summaries and verifies the startup counter and clean unmount on each boot. It retains the 64 MiB test disk for inspection. This checks application persistence independently of the manual vehicle control tests.
+For a repeatable two-boot check run `python3 scripts/check-vw-profile.py technisat-plus`. Other targets are `technisat-nav`, `delphi-plus`, `delphi-nav` and `vw-harman`. The test creates a unique profile, installs the example once, checks both guest summaries and verifies the startup counter and clean unmount on each boot. It retains the profile disk for inspection. This checks application persistence independently of the manual vehicle control tests.
+
+On the macOS desktop, [Technisat-PQ native audio and radio](TECHNISAT.md#native-audio-and-radio) is enabled for both P0478T variants. Run the [AppKit restart test](TECHNISAT.md#restart-while-tuning) to exercise an unpatched station change. For long sessions, use the band-cycle run to verify the foreground tune, background sweeps, all three DSP waits, QNX6 overlay persistence and every watchdog reply.
+
+Technisat also accepts a [QNX6 system overlay](TECHNISAT.md#qnx6-system-overlay). Its two-boot check verifies a file under /tsd/etc on each boot. The [desktop audio test](TECHNISAT.md#native-audio-and-radio) checks both receivers, saved station selection, native watchdog exchanges and DSP waits on isolated Nav and Plus profiles.
 
 Use the same [package layout and hooks](HARMAN.md#persistent-audi-filesystem) as Audi. For example, use a new profile and run these commands in order to verify persistence without a viewer.
 
@@ -37,7 +41,7 @@ Use the same [package layout and hooks](HARMAN.md#persistent-audi-filesystem) as
 The shared example uses a QNX shell application. Look for `MIBLAB-APP-BOOT:1` and then `MIBLAB-APP-BOOT:2` in the printed evidence directories. For Delphi inspect the `baseline` subdirectory. Check `filesystem.resumed` and `filesystem.saved` in the second `summary.json`. Explicit named profiles enable graphics even without a viewer. Bare visual tests and patch cycles remain disposable.
 
 * The profile stores all files under `/mnt/persist`. Stock firmware remains read-only. Delphi keeps its factory `/ffs`, `/persistence` and Screen capture disks separate and volatile. The Delphi boot shell uses a small [sync and unmount helper](shims/guest/labclose.c). Its installer uses the IFS executable mode for staged files because the boot shell lacks chmod.
-* TechniSat uses its own BSP RAM driver with `fs-qnx4.so` from the matching local Delphi variant. Profile boots need both packages. Use `--fresh` to boot without this module. The MMDC size override keeps the profile disk outside memory allocated by QNX.
+* TechniSat uses the stock SD driver and [three QNX6 partitions](TECHNISAT.md#qnx6-system-overlay). Keep the matching Delphi package available for QNX4 media and legacy import.
 * VW Harman mounts the profile at `/mnt/persist` and keeps its local SQLite files under `var/fw`. Its disk starts above the larger VW application image.
 * The [disk adapter](shims/audi_disk.py) validates the partition before reuse, requests a guest unmount and saves the device through a private QEMU pipe. A failed hook or unmount leaves the last good disk in place. Installation is explicit. Use only trusted local software and keep the network sandbox enabled.
 
@@ -141,4 +145,4 @@ The Delphi process samples bracket the key sequence. The first MENU command must
 
 A Delphi graphics cycle requires both transitions in each stage. Look for `visual.round_trip`, the filenames in `visual.fm_presets`, and an empty list of unsupported GL calls. The checks correlate guest UART positions at each swap with separate input markers and ASL events. They compare hashes of reviewed menu tiles, the Images label, the frequency, and FM controls. This excludes the clock and animated highlights. Full RGBA hashes are also retained. A customization that changes those regions needs a new manual review before updating expected hashes in [capture.py](shims/gl/capture.py). Live mode leaves automated checks after the initial MENU to the operator.
 
-The checks cover bounded liveness. A stable PID does not prove every service works. Missing car services, late bundle warnings and display context timeouts still occur. The FM screen renders without a radio receiver or audio playback. Delayed releases can produce Service Mode after the menu. Check summary.json, calls.log and console.txt for those effects. All firmware, captures and guest logs stay local.
+The checks cover bounded liveness. A stable PID does not prove every service works. Missing car services, late bundle warnings and display context timeouts still occur. The standalone FM screen can render without a radio receiver. The Technisat-PQ desktop also verifies native tuning against an emulated receiver. Its DSP sample ports are silent. Delayed releases can produce Service Mode after the menu. Check summary.json, calls.log and console.txt for those effects. All firmware, captures and guest logs stay local.

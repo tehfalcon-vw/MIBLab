@@ -22,14 +22,16 @@ struct Channel: Decodable, Identifiable {
 }
 
 struct Labels: Decodable {
-    let defaults: [String:String]
+    var defaults: [String:String]
+    let legacyCoding: String?
     let coding, adaptation, menu: [Channel]
     func channels(_ page:String) -> [Channel] {
         switch page { case "coding": return coding; case "menu": return menu; default: return adaptation }
     }
-    static func load(_ unit: Unit) throws -> Labels {
+    static func load(_ unit: Unit, legacyPQTuner: Bool = false) throws -> Labels {
         let file = Bundle.main.resourceURL!.appendingPathComponent(unit.id+".json")
-        let labels = try JSONDecoder().decode(Labels.self,from:Data(contentsOf:file))
+        var labels = try JSONDecoder().decode(Labels.self,from:Data(contentsOf:file))
+        if legacyPQTuner, let legacy = labels.legacyCoding { labels.defaults["coding"] = legacy }
         for page in ["coding","adaptation","menu"] {
             guard let raw = labels.defaults[page], raw.count % 2 == 0,
                   raw.allSatisfy({$0.isASCII && $0.isHexDigit}),
@@ -169,7 +171,7 @@ struct CodingPanel: View {
         }.padding(22).frame(width:808).background(Color(nsColor:.windowBackgroundColor))
         .onAppear {
             do {
-                edit.labels = try Labels.load(vm.unit)
+                edit.labels = try Labels.load(vm.unit, legacyPQTuner: vm.legacyPQTuner)
                 edit.saved = vm.records
                 edit.page = vm.editPage
             } catch { edit.error = error.localizedDescription }

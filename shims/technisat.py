@@ -85,7 +85,7 @@ def local_root(body,v):
     return body[:pos]+bytes.fromhex('0000a0e1')+body[pos+4:]
 
 
-def local_services(body,v):
+def local_services(body,v,native=False):
     """Bind the standalone root domain to the RAM-backed HMI volume."""
     mount=b'iMX6.MountHMI' if v=='plus' else b'iMX6.MountJxe'
     base=body.split(b'service iMX6.DispMg')[0].split(b'service iMX6.NavLibIfs')[0]
@@ -95,11 +95,18 @@ def local_services(body,v):
         raise ValueError('Unknown cpu.conf domain declarations')
     # Without dsi.root, DSIStartup reports error 80 for domain 1, awaited 8.
     services=base+b'\nservice dsi.root\n   requires '+mount+b'\n\n'+early+b'\n'
+    if native:
+        audio=b'iMX6.AudioMgr' if v=='nav' else b'iMX6.audio'
+        proxy=b'proxyservice '+audio+b'\n   proxy J5e.AudioMgr J5e\n'
+        if body.count(proxy)!=1:
+            raise ValueError('Unknown J5e.AudioMgr proxy')
+        services+=b'\n'+proxy
     # Domain 9 and then domain 2 report the same unavailable-service status
     # after the early persistence reads and skin initialization complete.
     for name in (b'audio',b'tuner',b'media',b'address',b'car',b'blue',b'phone',b'mirrorlink',b'smartphone'):
         if body.count(b'service dsi.'+name+b'\n')!=1: raise ValueError('Unknown DSI service')
-        services+=b'\nservice dsi.'+name+b'\n   requires dsi.root\n   autostart yes\n'
+        dependency=audio if native and name==b'audio' else b'dsi.root'
+        services+=b'\nservice dsi.'+name+b'\n   requires '+dependency+b'\n   autostart yes\n'
     if body.count(b'service dsi.picturestore\n   requires dsi.media')!=1:
         raise ValueError('Unknown picture store service')
     return services+b'\nservice dsi.picturestore\n   requires dsi.media\n   autostart yes\n'
@@ -112,14 +119,22 @@ def dsi_launcher(body):
 
 
 def j5_bridge():
+    return _bridge('labj5.so', 'j5.c')
+
+
+def vault_clock():
+    return _bridge('pqclock.so', 'pqclock.S')
+
+
+def _bridge(name, source):
     from . import prebuilt
     from pathlib import Path
     import subprocess, tempfile
-    body=prebuilt.read('arm/labj5.so')
+    body=prebuilt.read('arm/'+name)
     if body is not None: return body
     with tempfile.TemporaryDirectory() as tmp:
-        lib=Path(tmp)/'labj5.so'
+        lib=Path(tmp)/name
         subprocess.run(['arm-none-eabi-gcc','-march=armv7-a','-marm','-Os','-shared',
-                        '-fPIC','-nostdlib','-Wl,--hash-style=sysv,-soname,labj5.so',
-                        '-o',lib,Path(__file__).parent/'guest/j5.c'],check=True)
+                        '-fPIC','-nostdlib','-Wl,--hash-style=sysv,-soname,'+name,
+                        '-o',lib,Path(__file__).parent/'guest'/source],check=True)
         return lib.read_bytes()

@@ -46,6 +46,22 @@ let ice = Color.blue
                 editor.raw = base
             }
             print(unit.name,count,"fields editable and reversible")
+            if unit == .ts {
+                let old = Editor()
+                old.labels = try Labels.load(unit, legacyPQTuner: true)
+                let current = Editor()
+                current.labels = try Labels.load(unit)
+                let bands = old.channels.filter { $0.byte == 9 }
+                precondition(bands.count == 2)
+                for band in bands {
+                    precondition(old.value(band) == 1 && current.value(band) == 2)
+                    old.set(band, 2)
+                }
+                precondition(old.raw == current.raw && old.arguments == ["--coding", current.raw])
+                old.saved = ["coding": current.raw]
+                old.raw = old.baseline
+                precondition(old.arguments == ["--coding", "stock"])
+            }
         }
     }
 }

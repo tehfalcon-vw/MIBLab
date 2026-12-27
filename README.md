@@ -18,7 +18,7 @@ MIBLab boots QNX and the original IBM J9 HMI on Delphi P0867D, TechniSat P0478T,
 
 For the **Audi MMI**, run `./scripts/lab harman audi --window`. Run `./scripts/lab harman audi --check-services` to verify the ignition, locking, bass and FM preset adapters. Interactive boots retain settings, presets and the [writable QNX4 disk](HARMAN.md#persistent-audi-filesystem). Add `--fresh` for a disposable session. See [Audi controller mapping](HARMAN.md#audi-mmi-k3345).
 
-VW interactive boots keep supported vehicle settings, apps and startup scripts on a [per-variant QNX4 disk](RUNBOOK.md#vw-vehicle-settings-and-persistent-storage). Add `--profile demo` for an isolated test or `--fresh` to discard changes. TechniSat profile boots also need the matching Delphi package for its QNX4 driver.
+VW interactive boots keep supported vehicle settings, apps and startup scripts on a [per-variant profile disk](RUNBOOK.md#vw-vehicle-settings-and-persistent-storage). Add `--profile demo` for an isolated test or `--fresh` to discard changes. TechniSat uses [three QNX6 partitions](TECHNISAT.md#qnx6-system-overlay) and still uses the matching Delphi package for QNX4 media and legacy imports. The other VW profiles use QNX4.
 
 When the viewer says **Live**, click the HMI to tap or drag to swipe. See [mouse controls and gesture replay](RUNBOOK.md#display-and-input).
 
@@ -30,7 +30,7 @@ To [inspect a package in native SWDL](SWDL.md), add `--usb "/Volumes/UPDATE"` or
 
 Start with **Delphi P0867D Plus**. The loader and all recorded direct and transitive imports of J9, ksh, on and waitfor have candidates in this variant. The same holds for Nav. Plus has fewer unrelated dependencies. A matching name does not prove that the dynamic linker will select the library or that every symbol is present.
 
-Use Terminal in this folder. Firmware, reports, disks, logs and captures stay local. The repository contains only source, tests and guides. A fresh checkout needs the [local build](#rebuild-and-tests) before these catalog queries. Delphi boots can run directly with the original P0867D archive in Downloads.
+Use Terminal in this folder. The Git tree contains source, tests and guides. The compiled Mac release bundles the four supported firmware archives. Keep working copies, reports, disks, logs and captures local. A fresh checkout needs the [local build](#rebuild-and-tests) before these catalog queries. Delphi boots can run directly with the original P0867D archive in Downloads.
 
 ```sh
 ./miblab trace reports Delphi-0867-Plus /j9
@@ -74,6 +74,8 @@ The EXTBIN_APPS.bin launcher at /extbin/apps.tmp/hmi/HMI/runHMI.sh uses /ifs2/j9
 Plus and Nav both lack candidate names for libaoi.so.1 and libmd.so.1 requested by mss-ipodiap2.so, and libcrypto.so.1 requested by libssl.so.1. Nav adds libPropal-3.4.so and libSystemCommon-2.3.so in navigation components. None occurs in the recorded J9 executable dependency chain. JNI and libraries loaded later may still require them.
 
 ### TechniSat MST2 US VW PQ P0478T
+
+For the macOS desktop, see [native AudioMgr, radio tuning and restart tests](TECHNISAT.md#native-audio-and-radio). The DSP uses silent sample ports. The P0478T Nav and Plus desktop profiles default to native AudioMgr and EDMA completion interrupts.
 
 Scanned 66 CPU and 55 CPU Plus tar packages separately, including nested IFS files. The launcher /tsd/tmp/hmi/runHMI.sh calls on -p 20 /j9/bin/j9 with de.vw.mib.MIBMain. The HMI image contains MIBHMI.jxe and tsd.mibstd2.hmi.v2.jxe. The BSP packages include i.MX6 drivers. EGL and GLES candidates are present. The separate board boot probe locates libscreen.so.1, the dynamic loader and libc in the CPU boot IFS. The static scan excludes that IFS.
 

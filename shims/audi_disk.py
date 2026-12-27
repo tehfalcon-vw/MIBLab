@@ -1,5 +1,5 @@
-"""An isolated firmware profile owns an entire QNX4 device, including its partition table."""
-from shims import removable
+"""An isolated firmware profile owns an entire virtual device, including its partition table."""
+from shims import removable, pq_disk
 import json
 import os
 from pathlib import Path
@@ -23,9 +23,10 @@ def validate(path):
         raise ValueError(f'Invalid profile QNX4 disk {path}. Refusing to reformat.')
 
 
-def payload(source):
+def payload(source, system=False):
     """Stage explicit files only. No host path is passed to the guest."""
     commands = [b'set -e']
+    root_commands = [b'set -e']
     if source:
         root = Path(source)
         if root.is_symlink() or not root.is_dir():
@@ -34,12 +35,25 @@ def payload(source):
         files = 0
         for p in sorted(root.rglob('*')):
             rel = p.relative_to(root)
-            if (p.is_symlink() or rel.parts[0] not in ('apps','startup.d','shutdown.d')
+            if (p.is_symlink() or (rel.parts[0] not in ('apps','startup.d','shutdown.d') and not (system and rel.parts[0]=='system'))
                     or not all(re.fullmatch('[A-Za-z0-9_][A-Za-z0-9_.+-]*', k) for k in rel.parts)):
                 raise ValueError(f'Unsupported install path {rel}')
+            target = commands
             dest = '/mnt/persist/' + str(rel)
+            if system and rel.parts[0]=='system':
+                if len(rel.parts) == 1 and p.is_dir():
+                    continue
+                if len(rel.parts) < 2 or rel.parts[1] not in ('tsd','usr','etc','opt','j9'):
+                    raise ValueError(f'Unsupported system overlay path {rel}')
+                if rel.parts[1:4] == ('tsd','etc','swap_keys'):
+                    raise ValueError('The factory key partition is read-only')
+                if rel.parts[1:3] == ('tsd','var'):
+                    dest = '/' + '/'.join(rel.parts[1:])
+                else:
+                    target = root_commands
+                    dest = '/mnt/pqroot/' + '/'.join(rel.parts[1:])
             if p.is_dir():
-                commands.append(f'mkdir -p {dest}'.encode())
+                target.append(f'mkdir -p {dest}'.encode())
                 continue
             if not p.is_file():
                 raise ValueError(f'Expected regular file {rel}')
@@ -50,9 +64,11 @@ def payload(source):
             stage = f'labfs/file{files}'
             yield stage, p.read_bytes(), ''
             mode = '755' if p.stat().st_mode & 0o111 else '644'
-            commands.extend([f'cp /{stage} {dest}'.encode(), f'chmod {mode} {dest}'.encode()])
+            target.extend([f'cp /{stage} {dest}'.encode(), f'chmod {mode} {dest}'.encode()])
         if not files:
             raise ValueError('Empty installation')
+    if len(root_commands) > 1:
+        yield 'labfs/system.sh', b'\n'.join(root_commands)+b'\n', ''
     yield 'labfs/install.sh', b'\n'.join(commands)+b'\n', ''
 
 
@@ -61,17 +77,29 @@ class Disk:
         self.profile=profile
         self.platform=platform
         self.address={'harman':0xf6000000,'delphi':0x70000000,'technisat':0x48000000}.get(platform,ADDRESS)
-        self.path = profile.path.with_suffix('.qnx4')
+        self.system = platform == 'technisat'
+        self.format = 'QNX6' if self.system else 'QNX4'
+        self.path = profile.path.with_suffix('.'+self.format.lower())
+        old = profile.path.with_suffix('.qnx4')
+        self.legacy = old if self.system and not self.path.exists() and old.exists() else None
+        if self.legacy:
+            validate(old)
+        self.validate = pq_disk.validate if self.system else validate
         self.resume = self.path.exists()
+        if self.system and self.resume and self.path.stat().st_size == pq_disk.OLD_SIZE:
+            pq_disk.validate(self.path, old=True)
+            self.legacy = self.path
+            self.resume = False
         if self.resume:
-            validate(self.path)
-        self.files = tuple(payload(source))
+            self.validate(self.path)
+        self.files = tuple(payload(source, self.system))
+        self.system_patch = any(n == 'labfs/system.sh' for n, _, _ in self.files)
         self.saved = False
         self.cards = list(removable.slots.values())
         self.qmp_ready = False
         self.media_bus = None
 
-    def configure(self, cmd):
+    def configure(self, cmd, folder=None):
         cmd.extend(['-qmp','stdio'])
         from shims import host_tools
         if host_tools.bundled:
@@ -81,7 +109,9 @@ class Disk:
             if card.before:
                 path = str(card.path).replace(',',',,')
                 cmd.extend(['-device', f'loader,file={path},addr={card.address(self.address):#x},force-raw=on'])
-        if self.resume:
+        if self.system:
+            pq_disk.configure(self, cmd, folder)
+        elif self.resume:
             path = str(self.path.resolve()).replace(',',',,')
             cmd.extend(['-device', f'loader,file={path},addr={self.address:#x},force-raw=on'])
 
@@ -113,7 +143,7 @@ class Disk:
         proc.stdout.close()
         self.profile.close()
         if not self.saved:
-            print('QNX4 not saved. Inspect console.txt for disk and hook errors.', flush=True)
+            print(self.format+' not saved. Inspect console.txt for disk and hook errors.', flush=True)
 
     def report(self):
         return dict(path=str(self.path),resumed=self.resume,saved=self.saved)
@@ -134,13 +164,15 @@ class Disk:
 
     def scripts(self):
         opts = ',nodinit' if self.resume else ''
-        mount = f"""devb-ram blk cache=512k,delwri=0 ram capacity={SECTORS},address={self.address:#x}{opts} disk name=persist &
+        mount = pq_disk.mount(self) if self.system else f"""devb-ram blk cache=512k,delwri=0 ram capacity={SECTORS},address={self.address:#x}{opts} disk name=persist &
 waitfor /dev/persist0t77 5 || exit 1
 mount -t qnx4 /dev/persist0t77 /mnt/persist || exit 1
-mkdir -p /mnt/persist/var/fw /mnt/persist/apps /mnt/persist/startup.d /mnt/persist/shutdown.d || exit 1
+"""
+        mount += f"""mkdir -p /mnt/persist/var/fw /mnt/persist/apps /mnt/persist/startup.d /mnt/persist/shutdown.d || exit 1
 {''.join(card.mount(self.address) for card in self.cards)}/bin/ksh /labfs/install.sh || exit 1
 echo LABFS-MOUNTED
-""".encode()
+"""
+        mount = mount.encode()
         failed = b'|| { echo LABFS-FAILED; exit 1; }'
         from shims.hotplug import media_script
         yield 'labfs/mount.sh', mount.replace(b'|| exit 1',failed), ''
@@ -190,24 +222,34 @@ echo LABFS-CLOSED
         proc.stdin.flush()
         return receive()['return']
 
-    def checkpoint(self, proc, folder, capture=False):
+    def checkpoint(self, proc, folder, capture=False, *, pause=None):
         target = folder/'snapshot.raw'
-        commands=[('stop',{}),('pmemsave',dict(val=self.address,size=SIZE,filename=target.name))]
+        if pause is None:
+            self.command(proc, 'stop', {})
+        else:
+            pause(lambda operation: self.command(proc, operation, {}))
+        commands=[]
+        if not self.system:
+            commands.append(('pmemsave',dict(val=self.address,size=SIZE,filename=target.name)))
         for card in self.cards:
             commands.append(('pmemsave',dict(val=card.address(self.address),size=removable.SIZE,filename=card.slot+'.raw')))
         if capture:
             commands.append(('pmemsave',dict(val=0x61000000,size=0x1000000,filename='capture.raw')))
         for command, args in commands:
             self.command(proc,command,args)
-        validate(target)
+        self.validate(target)
         target.chmod(0o600)
         with target.open('rb') as stream:
             os.fsync(stream.fileno())
+        if self.legacy == self.path:
+            previous = self.path.with_suffix('.legacy.qnx6')
+            if not previous.exists():
+                os.link(self.path, previous)
         os.replace(target,self.path)
         for card in self.cards:
             card.commit(folder/(card.slot+'.raw'))
         self.saved = True
-        print('Saved QNX4',self.path,flush=True)
+        print('Saved '+self.format,self.path,flush=True)
 
 
 def vw_disk(platform, variant, name, install):
@@ -217,5 +259,5 @@ def vw_disk(platform, variant, name, install):
     from shims.audi_state import Profile
     profile=Profile(WORK.parent/platform/'profiles'/variant,name)
     disk=Disk(profile,install,platform)
-    print('QNX4',disk.path,'resume',disk.resume,flush=True)
+    print(disk.format,disk.path,'resume',disk.resume,flush=True)
     return disk

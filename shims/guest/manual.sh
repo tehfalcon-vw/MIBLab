@@ -11,6 +11,8 @@ while true; do
                 lab_op=$lab_button
                 . /labfs/media.sh
                 continue ;;
+            # An internal persistence request, never sent to the key panel.
+            96) echo 996 >/tmp/miblab.key || break; continue ;;
             98) echo 1 >/tmp/miblab.touch; continue ;;
             99) break ;;
             0) lab_event= ;;

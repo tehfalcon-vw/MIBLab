@@ -199,7 +199,12 @@ struct Dashboard: View {
                     VStack(spacing:18) {
                         ProgressView()
                         Text(vm.phase.rawValue).font(.title2)
-                        Text(vm.phase == .saving ? "Waiting for QNX to unmount the profile disk" : vm.unit.name + "  ·  " + vm.unit.train + "  ·  First boot can take several minutes").foregroundStyle(.secondary)
+                        if vm.phase == .saving {
+                            Text(vm.savingRadio ? "Waiting for the radio to save your station" :
+                                "Waiting for QNX to unmount the profile disk").foregroundStyle(.secondary)
+                        } else {
+                            Text(vm.unit.name + "  ·  " + vm.unit.train + "  ·  First boot can take several minutes").foregroundStyle(.secondary)
+                        }
                     }
                 }
             }.clipShape(RoundedRectangle(cornerRadius:12))

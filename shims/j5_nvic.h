@@ -1,6 +1,8 @@
 // P0478T SYS/BIOS thread-mode interrupts. Unicorn reports exception return
 // through UC_HOOK_INTR. The guest can switch PSP during its handler, so read
 // the actual frame on return, including the guest's alignment padding bit.
+#include "j5_priority.h"
+static bool dispatch_needed[2];
 static unsigned completed[2][64], acknowledged[2];
 static unsigned short door[2];
 static unsigned enabled[2][8];
@@ -40,17 +42,21 @@ static void irq_return(uc_engine *uc, uint32_t num, void *user) {
     for (unsigned k = 0; k < 6; k++)
         setreg(uc, stacked[k], f[k]);
     setreg(uc, UC_ARM_REG_PC, f[6] | 1);
+    dispatch_needed[id] = true;
     uc_emu_stop(uc);
 }
 // The SYS/BIOS trampoline unmasks PendSV just before the next handler.
 // Yield at that boundary and let the normal priority checks run.
 static void yield_pending(uc_engine *uc, uint64_t addr, uint32_t size, void *u) {
-    if (!regval(uc, UC_ARM_REG_IPSR) && (rd(uc, 0xe000ed04) & (1u << 28)))
+    if (!regval(uc, UC_ARM_REG_IPSR) && (rd(uc, 0xe000ed04) & (1u << 28))) {
+        dispatch_needed[uc == cores[1]] = true;
         uc_emu_stop(uc);
+    }
 }
 static void dispatch(uc_engine *uc, unsigned i, unsigned rounds) {
     static unsigned pending_tick[2], hooked[2];
-    if ((rd(uc, 0xe000e010) & 3) == 3 && rounds % 10 == 0)
+    // Re-entering the dispatcher after an exception is not a clock edge.
+    if (rounds && rounds % 10 == 0 && (rd(uc, 0xe000e010) & 3) == 3)
         pending_tick[i] = 1;
     if (regval(uc, UC_ARM_REG_IPSR) || regval(uc, UC_ARM_REG_PRIMASK) ||
         regval(uc, UC_ARM_REG_CONTROL) != 2)
@@ -59,15 +65,14 @@ static void dispatch(uc_engine *uc, unsigned i, unsigned rounds) {
              base = regval(uc, UC_ARM_REG_BASEPRI);
     // Vector 19 is the Ducati inter-core doorbell. The CarCom mailbox
     // table configures vector 53 and user 2's message-ready bit for FIFO 2.
-    unsigned vec = (icsr & (1 << 28))                                                     ? 14
-                   : (door[i] & 1 && (enabled[i][0] & 8))                                 ? 19
-                   : (!i && queues[2].count && (enables[2] & 16) && (enabled[i][1] & 32)) ? 53
-                   : pending_tick[i]                                                      ? 15
-                                                                                          : 0;
-    unsigned priority = vec == 19   ? (rd(uc, 0xe000e400) >> 24) & 255
-                        : vec == 53 ? (rd(uc, 0xe000e424) >> 8) & 255
-                                    : (pri >> (vec == 14 ? 16 : 24)) & 255;
-    if (!vec || (base && priority >= base))
+    unsigned pend = (icsr & (1u << 28)) ? (pri >> 16) & 255 : J5_IRQ_INACTIVE;
+    unsigned tick = pending_tick[i] ? pri >> 24 : J5_IRQ_INACTIVE;
+    unsigned bell = (door[i] & 1) && (enabled[i][0] & 8)
+                        ? rd(uc, 0xe000e400) >> 24 : J5_IRQ_INACTIVE;
+    unsigned mail = !i && queues[2].count && (enables[2] & 16) && (enabled[i][1] & 32)
+                        ? (rd(uc, 0xe000e424) >> 8) & 255 : J5_IRQ_INACTIVE;
+    unsigned vec = j5_irq_choice(base, pend, tick, bell, mail);
+    if (!vec)
         return;
     if (vec == 14)
         wr(uc, 0xe000ed04, 0);

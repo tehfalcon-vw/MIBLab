@@ -66,6 +66,17 @@ static void dispatch(unsigned cpu, void *data) {
   }
 #endif
 #if LAB_GL_ONLY && LAB_LIVE
+  if (tag == 0x4d4200fc) {
+    if (!events)
+      event_init();
+    unsigned busy = 0;
+    if (events && events[RADIO_CHECKPOINT]) {
+      unsigned epoch = events[VAULT_EPOCH], now = events[M3_TICKS];
+      busy = pq_vault_busy(now, epoch, events[VAULT_BUSY]);
+    }
+    word(regval(sp_reg),busy);
+    return;
+  }
   if(tag==0x4d4200fe){
     struct stat flag;
     word(regval(sp_reg), !stat("dsi.ready", &flag));

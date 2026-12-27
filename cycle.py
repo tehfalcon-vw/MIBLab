@@ -107,7 +107,7 @@ def main():
     profiles.add_argument('--profile',help='Named VW filesystem profile, separate per firmware and variant')
     profiles.add_argument('--audi-profile',help='Named local K3345 settings profile (default for interactive boots: default)')
     profiles.add_argument('--fresh',action='store_true',help='Run without reading or saving a profile')
-    parser.add_argument('--install',type=Path,help='Install apps/ and startup.d/ into the QNX4 profile')
+    parser.add_argument('--install',type=Path,help='Install apps/ and hooks into the profile, plus system/ on Technisat QNX6')
     import subprocess as swdl_process
     from shims import swdl
     for slot in swdl.SLOTS:

@@ -96,7 +96,7 @@ static void local_io(uc_engine *uc, uc_mem_type type, uint64_t addr, int size, i
         check_uc(uc_mem_write(uc, addr, &op, 4));
     }
     if (addr == 0x48020000 && type == UC_MEM_WRITE)
-        fputc(value, stderr);
+        j5_uart_put(value);
 }
 
 static void check_uc(uc_err err) {
@@ -162,8 +162,13 @@ static void release_core(unsigned id) {
     check_uc(uc_hook_add(uc, &hook, UC_HOOK_INTR, irq_return, NULL, 1, 0));
     check_uc(uc_hook_add(uc, &hook, UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, local_io, NULL,
                          0xe000e000, 0xe000efff));
+    // Only these two M3-local pages and the L4 peripheral window have
+    // device callbacks. Shared SRAM and the 0x41141000 page are direct
+    // memory mappings. A no-op callback on each poll delayed A8 IRQs.
     check_uc(uc_hook_add(uc, &hook, UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, local_io, NULL,
-                         0x40000000, 0x55082fff));
+                         0x40000000, 0x40001fff));
+    check_uc(uc_hook_add(uc, &hook, UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, local_io, NULL,
+                         0x48000000, 0x55082fff));
     check_uc(uc_hook_add(uc, &hook, UC_HOOK_MEM_UNMAPPED, map_page, NULL, 1, 0));
     check_uc(uc_reg_write(uc, UC_ARM_REG_SP, &sp));
     check_uc(uc_emu_start(uc, reset, 0, 0, 5));
@@ -193,28 +198,56 @@ static void release_core(unsigned id) {
     }
 }
 
+#include "j5_m3_budget.h"
+static void m3_budget(uc_engine *uc, uint64_t pc, uint32_t size, void *opaque) {
+    if (!j5_m3_charge(opaque, physical + 0x80000000, pc, size))
+        check_uc(uc_emu_stop(uc));
+}
+
 static void schedule_m3(void) {
     static unsigned rounds;
     if (released != 12)
         return;
     rounds++;
+    if (events) events[M3_TICKS] = rounds;
     if (rounds % 1000 == 0 && ee.data)
         fprintf(stderr, "EEPROM reads=%u writes=%u\n", ee.reads, ee.writes);
     for (unsigned i = 0; i < 2; i++) {
+        // uc_emu_stop at EXC_RETURN or the SYS/BIOS trampoline yields
+        // the host, not the CPU's whole next tick. On the coupled audio
+        // board one pass per tick delayed HWINFO behind mailbox traffic.
+        // Bound the work to four handlers plus one thread-mode slice.
+        static unsigned resumed[2], left[2];
+        static uc_hook block[2];
+        // The native DSP and both M3s share the A8 thread. Count one
+        // block at a time to avoid a host callback per Thumb instruction.
+        // Keep the exact reset probes and the non-audio board unchanged.
+        if (events && events[EDMA_ENABLED] && !block[i]) {
+            check_uc(uc_hook_add(cores[i], &block[i], UC_HOOK_BLOCK, m3_budget, &left[i], 1, 0));
+            check_uc(uc_ctl_flush_tb(cores[i]));
+        }
         unsigned pc;
-        dispatch(cores[i], i, rounds);
-        check_uc(uc_reg_read(cores[i], UC_ARM_REG_PC, &pc));
-        if (!pc)
-            _exit(66);
-        uc_err err = uc_emu_start(cores[i], pc | 1u, 0, 0, 10000);
-        if (err)
-            fprintf(stderr, "failed core%u pc=%x lr=%x\n", i, regval(cores[i], UC_ARM_REG_PC),
-                    regval(cores[i], UC_ARM_REG_LR));
-        check_uc(err);
+        for (unsigned pass = 0; pass < J5_IRQ_PASSES; pass++) {
+            if (pass)
+                resumed[i]++;
+            dispatch_needed[i] = false;
+            dispatch(cores[i], i, pass ? 0 : rounds);
+            check_uc(uc_reg_read(cores[i], UC_ARM_REG_PC, &pc));
+            if (!pc)
+                _exit(66);
+            left[i] = J5_M3_BUDGET;
+            uc_err err = uc_emu_start(cores[i], pc | 1u, 0, 0, block[i] ? 0 : J5_M3_BUDGET);
+            if (err)
+                fprintf(stderr, "failed core%u pc=%x lr=%x\n", i, regval(cores[i], UC_ARM_REG_PC),
+                        regval(cores[i], UC_ARM_REG_LR));
+            check_uc(err);
+            if (!dispatch_needed[i] || !events || !events[EDMA_ENABLED])
+                break;
+        }
         if (rounds % 500 == 0)
-            fprintf(stderr, "NVIC M%u SysTick=%u PendSV=%u intercore=%u ack=%u mailbox=%u\n", i,
+            fprintf(stderr, "NVIC M%u SysTick=%u PendSV=%u intercore=%u ack=%u mailbox=%u resumed=%u\n", i,
                     completed[i][15], completed[i][14], completed[i][19], acknowledged[i],
-                    completed[i][53]);
+                    completed[i][53], resumed[i]);
         if (rounds <= 10 || rounds % 100 == 0)
             fprintf(stderr, "M3-%u slice %u pc %08x\n", i, rounds, pc);
     }

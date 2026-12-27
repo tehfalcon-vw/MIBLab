@@ -49,8 +49,10 @@ enum Unit: String, CaseIterable, Identifiable {
     @Published var canStatus = ""
     @Published var failure = ""
     @Published var busy = false
+    @Published var savingRadio = false
     @Published var showCoding = false
     @Published var showReset = false
+    var legacyPQTuner = false
     @Published var records = [String:String]()
     @Published var editPage = "coding"
     func edit(_ key:String) {
@@ -79,7 +81,9 @@ enum Unit: String, CaseIterable, Identifiable {
     func run() {
         guard task == nil else { return }
         mediaRequest = nil; mediaMessage = ""; inspectingMedia = false
+        savingRadio = false
         phase = .starting
+        legacyPQTuner = false
         records = [:]; stage = nil; frames = Scanout(); image = nil; pending = nil; quitSent = false; failure = ""; busy = false
         do {
             let resources = Bundle.main.resourceURL!
@@ -103,6 +107,15 @@ enum Unit: String, CaseIterable, Identifiable {
             canStatus = ""; dataset = ""
             child.arguments = args
             var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("MIBLAB_") || $0.key == "MIBLAB_ANGLE" }
+            if unit.id == "ts" {
+                // Pass only explicit binary overrides. The PQ desktop backend
+                // selects its normal audio path even when launched from Finder.
+                for key in ["MIBLAB_PQ_NATIVE_AUDIO", "MIBLAB_PQ_EDMA_IRQ"] {
+                    if let value = ProcessInfo.processInfo.environment[key], value == "0" || value == "1" {
+                        env[key] = value
+                    }
+                }
+            }
             env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
             env["MIBLAB_PREBUILT"] = resources.appendingPathComponent("Prebuilt").path
             env["MIBLAB_ANGLE"] = resources.appendingPathComponent("Angle").path
@@ -133,6 +146,7 @@ enum Unit: String, CaseIterable, Identifiable {
         if stage == nil {
             for line in readLog().split(separator:"\n") {
                 if line.hasPrefix("ODIS ") { dataset = String(line) }
+                if line == "PQ legacy tuner" { legacyPQTuner = true }
                 if line.hasPrefix("Record ") {
                     let parts = line.split(separator:" ")
                     if parts.count == 3 { records[String(parts[1])] = String(parts[2]) }
@@ -172,7 +186,11 @@ enum Unit: String, CaseIterable, Identifiable {
         }
         let queued = fm.fileExists(atPath:folder.appendingPathComponent("key.txt").path)
         if busy != queued { busy = queued }
-        if fm.fileExists(atPath:folder.appendingPathComponent("live.ready").path) {
+        let inputReady = fm.fileExists(atPath:folder.appendingPathComponent("live.ready").path)
+        let waiting = phase == .saving && unit == .ts && inputReady
+            && fm.fileExists(atPath:folder.appendingPathComponent("pq-radio-saving").path)
+        if waiting != savingRadio { savingRadio = waiting }
+        if inputReady {
             if pending != nil && !quitSent && !busy { quitSent = queue("quit") }
             else if phase == .starting && image != nil { phase = .live }
         }
@@ -200,8 +218,9 @@ enum Unit: String, CaseIterable, Identifiable {
         timer?.invalidate(); timer = nil; task = nil
         mediaRequest = nil; mediaMessage = ""
         let text = readLog()
+        let saved = text.contains("Saved QNX4 ") || text.contains("Saved QNX6 ")
         if pending == .exit {
-            if quitSent && !text.contains("Saved QNX4") {
+            if quitSent && !saved {
                 let alert = NSAlert()
                 alert.messageText = "Disk save could not be confirmed"
                 alert.informativeText = "Check the launch log before using this profile or removable disk again."
@@ -211,7 +230,7 @@ enum Unit: String, CaseIterable, Identifiable {
             }
             transition(); return
         }
-        guard pending != nil, quitSent, text.contains("Saved QNX4") || pending == .reset else {
+        guard pending != nil, quitSent, saved || pending == .reset else {
             failure = String(text.suffix(620))
             if pending != nil && quitSent { failure = "Disk save was not confirmed. Check the launch log before reusing the disks.\n" + failure }
             options = []; pending = nil; phase = .failed; return
@@ -293,6 +312,9 @@ enum Unit: String, CaseIterable, Identifiable {
         panel.canChooseFiles = slot != "install"
         panel.prompt = slot == "install" ? "Install and restart" : "Inspect"
         panel.message = slot == "install" ? "Select a trusted folder containing apps or startup.d. Guest startup scripts will run at boot." : "Select a mounted USB or SD package, archive or image. The guest receives a read-only SWDL inventory. You can change it while the VM runs."
+        if slot == "install" && unit == .ts {
+            panel.message = "Choose a trusted folder with apps, startup.d, shutdown.d or system. Files under system overlay the QNX6 root. Scripts run in the guest."
+        }
         if device {
             panel.message = "The guest can read the entire selected external partition or raw image. Select a dedicated USB or SD package volume or an .img or .raw file. Writes to the source are disabled."
         }

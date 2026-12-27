@@ -1,6 +1,6 @@
 # MIBLab on macOS
 
-Open MIBLab.app in your Applications folder. This local Apple silicon build includes QEMU ARM, Python, 7-Zip, ANGLE, SwiftShader and precompiled guest shims. It runs the backend under macOS network denial and checks the block before loading firmware. The installed 1.4.1 bundle includes four read-only firmware archives under Contents/Resources/Firmware. The installed app does not use Downloads. Keep this personal bundle local.
+Open MIBLab.app in your Applications folder. The Apple silicon build includes QEMU ARM, Python, 7-Zip, ANGLE, SwiftShader and precompiled guest shims. It runs the backend under macOS network denial and checks the block before loading firmware. The 1.5.0 release includes four read-only firmware archives under Contents/Resources/Firmware. The installed app does not use Downloads.
 
 | System | Archive |
 |---|---|
@@ -9,11 +9,11 @@ Open MIBLab.app in your Applications folder. This local Apple silicon build incl
 | VW Harman MU1126 | MHI2_US_VWG13_P3659_2 MU1126.7z |
 | Audi Harman | MHI2_US_AUG22_K3347_MU1439 (A4-A5-Q5-Q7).7z |
 
-TechniSat also uses the Delphi package for its QNX4 driver and vehicle artwork. The Audi archive identifies its release as K3345. Cached, hash-checked components are reused on subsequent launches. Other firmware trains need separate backend support.
+TechniSat also uses the Delphi package for QNX4 removable media, legacy import and vehicle artwork. The Audi archive identifies its release as K3345. Cached, hash-checked components are reused on subsequent launches. Other firmware trains need separate backend support.
 
 ## Installing the compiled release
 
-Download the three MIBLab-1.4.1-arm64.tar files ending in .part-aa, .part-ab and .part-ac and Extract-MIBLab.sh from the [1.4.1 release](https://github.com/tehfalcon-vw/MIBLab/releases/tag/v1.4.1). Save them in the same empty directory and keep the original names. Allow 5 GB for extraction in addition to the downloads. From Terminal in that directory, run
+Download `Extract-MIBLab.sh` and the three parts `MIBLab-1.5.0-arm64.tar.part-aa`, `.part-ab` and `.part-ac` from the [1.5.0 release](https://github.com/tehfalcon-vw/MIBLab/releases/tag/v1.5.0). Save them in the same empty directory and keep the original names. Allow 5 GB for extraction in addition to the downloads. From Terminal in that directory, run
 
     bash Extract-MIBLab.sh
 
@@ -23,15 +23,29 @@ The hardened runtime requires an absolute path for QEMU's plugin. All three laun
 
 ## Technisat-PQ native board
 
-Select VW Technisat-PQ and choose Plus or Nav as usual. Each launch now pairs the HMI guest with its matching J5, both M3 cores and the C674x. Allow extra time for Qnet and the stock services to start. Restart rebuilds the emulated board and resumes the QNX4 profile. The virtual EEPROM is blank on each launch. Reset still clears the desktop profile.
+Starting with 1.5.0, native audio processing is enabled by default for both Technisat-PQ variants. Quit any earlier instance before upgrading. The app reuses the profiles in `~/.miblab-desktop/work`. Back up that folder before testing a different release or resetting a profile. The [test runner](TECHNISAT.md#native-audio-and-radio) uses private disposable profiles.
+
+Select VW Technisat-PQ and choose Plus or Nav as usual. Each launch now pairs the HMI guest with its matching J5, both M3 cores and the C674x. Allow extra time for Qnet and the stock services to start. Restart rebuilds the emulated board and resumes the [QNX6 profile](TECHNISAT.md#qnx6-system-overlay) and its saved EEPROM. Reset still clears the desktop profile.
+
+New and reset P0478T profiles use the North American FM and AM scales. Existing profiles retain their band plan so the firmware does not clear saved stations during an upgrade. Explicit **FM tuner region** and **AM tuner region** values in Long Coding take priority. A deliberate region change can clear saved frequencies. See [how the default is selected](TECHNISAT.md#which-band-plan-applies).
+
+If you restart or close just after changing stations, the app shows **Waiting for the radio to save your station**. Leave it open. The first Nav save can take around two minutes while the firmware finishes starting its services. Rapid band changes can also require another guest flush while the app verifies the saved band and frequency. After ten minutes, the stock persistence service can stop its frequent saves. When necessary, closing or restarting asks that service to finish writing. If the pending save exceeds three minutes, the previous checkpoint stays in place. See [restart verification](TECHNISAT.md#restart-while-tuning).
 
 Use **… → Show session files** for the J5 console and final traffic counters. See [verification and remaining hardware adapters](TECHNISAT.md#desktop-board). The original standalone CLI profile remains available for comparison.
+
+Native AudioMgr and DSP completion interrupts start automatically on these two profiles. The emulated tuner and DSP run with silent sample ports. There is no host speaker output. The checker verifies channel 36 transfers, amplifier buffer alternation, all three 15 ms waits, foreground and background tuning, and native watchdog replies. Add `--overlap` to the extended band-cycle test to trigger concurrent tunes using the touchscreen. Use `--hold-fm` to stay on 88.3 FM during background scanning. See the [radio test and timing notes](TECHNISAT.md#native-audio-and-radio).
+
+For comparison, quit the app and start the installed build with the earlier board path. An ordinary relaunch restores the defaults. This switch leaves saved EEPROM and radio state in place.
+
+```sh
+MIBLAB_PQ_NATIVE_AUDIO=0 "/Applications/MIBLab.app/Contents/MacOS/MIBLab"
+```
 
 ## Sessions and media
 
 Choose a radio, choose Plus or Nav where available, then click Boot. Allow several minutes on a first boot. Click and drag on the display. Audi also uses the arrow, OK and Back buttons. The top left arrow saves and returns to system selection. Closing the app waits for the VM to save.
 
-* **Restart** shuts down QNX, waits for the QNX4 checkpoint, then reopens the same profile.
+* **Restart** shuts down QNX, waits for the profile checkpoint, then reopens the same profile.
 * **Reset** asks for confirmation and deletes that variant’s desktop disk, settings and diagnostic overrides. It detaches media and boots fresh. Original firmware, installation sources, other variants, CLI profiles and historical logs remain intact.
 * **… → Install apps or startup scripts** accepts the same trusted directory layout as [the CLI](RUNBOOK.md#vw-vehicle-settings-and-persistent-storage). Installation runs once. Startup scripts run on future boots until removed. Test with patches/audi-counter.
 * **SD1**, **SD2** and **USB** accept a mounted package folder, archive or readable image. Choose **Inspect or mount…** to preview a package without interrupting the current session. **Close** leaves the VM and existing media unchanged. **Mount** and **Eject** update the running VM. Wait for the toolbar to finish the change before disconnecting a device. Eject a writable disk or whole device before replacing it. The normal option supplies a read-only inventory to [native SWDL](SWDL.md). The separate entire-device option also exposes the contents of an eligible external partition or raw image to QEMU with source writes disabled. Filesystem support depends on the guest. No native hotplug or installation is provided. Eject in the app before removing a drive. If the volume fails, eject it in the toolbar before retrying.
@@ -105,7 +119,29 @@ To rebuild with the [local build tools](RUNBOOK.md#local-setup), put the four ar
 
     ./desktop/build.sh "$HOME/Applications/MIBLab-local.app"
 
-The build checks runtime dependencies, verifies the signed executables, compiles guest artifacts, tests each labeled field for reversible editing and ad-hoc signs the app. The bundle is for local use on this Mac. It is not notarized for distribution.
+The build checks runtime dependencies, verifies the signed executables, compiles guest artifacts, tests each labeled field for reversible editing and ad-hoc signs the app. This ad-hoc build is for local testing.
+
+### Signing and packaging a release
+
+Start from a new, private directory named by `OUT`. Build the app there and use your Developer ID Application identity and an existing notarytool Keychain profile. The notarize step sends the full app, including the four bundled archives, to Apple. Run it only with permission to submit those files.
+
+```sh
+mkdir -p "$HOME/.miblab-desktop"
+OUT=$(mktemp -d "$HOME/.miblab-desktop/release.XXXXXXXX")
+./desktop/build.sh "$OUT/MIBLab.app"
+MIBLAB_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash desktop/distribute.sh sign "$OUT"
+MIBLAB_NOTARY_PROFILE="your-keychain-profile" bash desktop/distribute.sh notarize "$OUT"
+bash desktop/distribute.sh package "$OUT"
+```
+
+The [distribution script](desktop/distribute.sh) signs each bundled host executable and library with hardened runtime, grants JIT only to QEMU, signs the app and verifies the seal. After Apple accepts the submission, it staples the ticket and checks Gatekeeper. The packaging step writes the three parts, an extractor with embedded SHA-256 digests and a separate checksum file under `$OUT/upload`. Test extraction in an empty directory and launch the extracted build against disposable profiles. Keep session files, logs, work directories and personal disk images out of the release.
+
+For a trusted release, run the [offline checker](scripts/check-release.py) from the matching source tag with the input archive folder as the second argument. Repeat on the extracted app. This rechecks signatures, JIT permissions, the native arm64 tools and all four firmware hashes. It starts the bundled Python, QEMU version command and 7-Zip with a system-only search path. Use `--adhoc` for a local test build with an ad-hoc signature.
+
+```sh
+/usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)' \
+    /opt/homebrew/bin/python3 -B scripts/check-release.py "$OUT/MIBLab.app" "${MIBLAB_ARCHIVES:-$HOME/Downloads}"
+```
 
 ## Display and QEMU performance
 

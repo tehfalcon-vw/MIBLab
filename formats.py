@@ -9,9 +9,10 @@ def unpack(fmt, buf, offset=0):
     return struct.unpack_from('<'+fmt, buf, offset)
 
 
-def qnx6(image):
-    with image.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
-        sb = data[8192:8704]
+def qnx6(image, *, offset=0, length=0, superblock=8192, member=None):
+    """Read a volume or a selected member of a bounded partition."""
+    with image.open('rb') as f, mmap.mmap(f.fileno(), length, access=mmap.ACCESS_READ, offset=offset) as data:
+        sb = data[superblock:superblock+512]
         bs, count = unpack('II', sb, 48)
         if sb[:4] != bytes.fromhex('22111968') or bs not in (512,1024,2048,4096):
             raise ValueError(f'Unsupported QNX6 layout in {image}')
@@ -68,7 +69,9 @@ def qnx6(image):
                     else:
                         name = directory[i+5:i+5+length]
                     if name not in (b'.',b'..'):
-                        yield from visit(child, path+'/'+name.decode('utf8','replace'))
+                        target = path+'/'+name.decode('utf8','replace')
+                        if member is None or member == target or member.startswith(target+'/'):
+                            yield from visit(child, target)
             elif stat.S_ISREG(mode):
                 yield path,contents(inode,36),''
             elif stat.S_ISLNK(mode):

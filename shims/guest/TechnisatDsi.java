@@ -8,16 +8,20 @@ import java.io.FileInputStream;
 
 /**
  * P0478T standalone startup bridge. Keep stock J9, MIBMain, JDSI and ASL.
- * The J5 power controller and PersMaster are absent on the i.MX6 guest.
+ * Standalone runs lack PersMaster. Native J5 serves the AM/FM records.
  */
 @SuppressWarnings({"rawtypes", "unchecked"})
 public final class TechnisatDsi extends Thread implements InvocationHandler {
     private Object persistenceProxy;
     private Object persistenceListener;
+    private Object persistenceService;
     private Object missingKey;
     private Method readReply;
     private Method readIntReply;
     private int reads;
+    private boolean vaultClock;
+    private static native int vaultBusy();
+    private final boolean nativeJ5 = new File("/labgl/labwait").isFile();
     private final byte[][] overrides = new byte[5][];
     private Object success;
 
@@ -31,6 +35,10 @@ public final class TechnisatDsi extends Thread implements InvocationHandler {
 
     private static byte[] diagnosisInput(int index) throws java.io.IOException {
         File file = new File("/labmedia", records[index]);
+        // Only the paired NAR desktop provisions a default tuner record.
+        // Keep it out of /labmedia/coding so the vehicle shim does not
+        // treat it as user input for unrelated country or WLAN controls.
+        if (index == 0 && !file.exists()) file = new File("/labmedia/pq-coding");
         if (!file.exists()) return null;
         byte[] raw = new byte[sizes[index]];
         java.io.DataInputStream in = new java.io.DataInputStream(new FileInputStream(file));
@@ -114,16 +122,24 @@ public final class TechnisatDsi extends Thread implements InvocationHandler {
         return type.getField(name).get(null);
     }
 
-    // Use the original JDSI response listener registered in OSGi. This sends
-    // replies through the real proxy's event queue on the ASL HSM thread.
-    private static Object listener(Object context, Class service, String registry) throws Exception {
+    // The ASL proxy is confined to its HSM thread. The lab input thread
+    // uses the underlying OSGi service for the deferred shutdown request.
+    private static Object service(Object context, Class service) throws Exception {
         Class bc = Class.forName("org.osgi.framework.BundleContext");
         Object ref = bc.getMethod("getServiceReference", new Class[]{String.class})
             .invoke(context, new Object[]{service.getName()});
         if (ref == null) return null;
-        Object impl = bc.getMethod("getService",
+        return bc.getMethod("getService",
             new Class[]{Class.forName("org.osgi.framework.ServiceReference")})
             .invoke(context, new Object[]{ref});
+    }
+
+    // Use the original JDSI listener. Replies go through the real ASL queue.
+    private static Object listener(Object context, Class type, String registry) throws Exception {
+        return listener(service(context, type), registry);
+    }
+
+    private static Object listener(Object impl, String registry) throws Exception {
         if (impl == null) return null;
         List listeners = (List)field(impl.getClass().getSuperclass(), impl, registry);
         return listeners.size() == 1 ? listeners.get(0) : null;
@@ -150,7 +166,8 @@ public final class TechnisatDsi extends Thread implements InvocationHandler {
                 if (power == null) continue;
                 Object services = field(startup, target, "startupServices");
                 Object context = field(services.getClass(), services, "bundleContext");
-                persistenceListener = listener(context, db, "allListeners");
+                persistenceService = service(context, db);
+                persistenceListener = listener(persistenceService, "allListeners");
                 if (persistenceListener == null) continue;
 
                 // Only supply a missing ignition signal. Keep the firmware's own
@@ -180,6 +197,17 @@ public final class TechnisatDsi extends Thread implements InvocationHandler {
                     new Class[]{Integer.TYPE, Long.TYPE, byte[].class, Integer.TYPE});
                 readIntReply = dbListener.getMethod("readInt",
                     new Class[]{Integer.TYPE, Long.TYPE, Integer.TYPE, Integer.TYPE});
+                if (nativeJ5 && new File("/labgl/pqclock.so").isFile()) {
+                    try {
+                        System.load("/labgl/pqclock.so");
+                        vaultBusy();
+                        vaultClock = true;
+                        System.out.println("TS-VAULT-CLOCK");
+                    } catch (LinkageError e) {
+                        System.out.println("TS-VAULT-ERROR");
+                        e.printStackTrace();
+                    }
+                }
                 persistenceProxy = proxy.get(null);
                 proxy.set(null, Proxy.newProxyInstance(db.getClassLoader(), new Class[]{db}, this));
                 dbListener.getMethod("updateActiveSQLDatabaseMedium",
@@ -249,7 +277,7 @@ public final class TechnisatDsi extends Thread implements InvocationHandler {
         update.invoke(panel, event);
     }
 
-    private static void input(Object context, Object valid) throws Exception {
+    private void input(Object context, Object valid) throws Exception {
         Class panelClass = Class.forName("org.dsi.ifc.keypanel.DSIKeyPanel");
         Object panel = listener(context, panelClass, "allDSIServiceListeners");
         Class handler = Class.forName("org.dsi.ifc.keypanel.DSIKeyPanelListener");
@@ -271,7 +299,20 @@ public final class TechnisatDsi extends Thread implements InvocationHandler {
                 } finally {
                     stream.close();
                 }
-                if (code > 0 && code < 1000) key(update, panel, valid, code);
+                if (code == 996) {
+                    // Request the normal J5 vault operation, without
+                    // manufacturing a record or a callback to ASL.
+                    try {
+                        if (!vaultClock) throw new IllegalStateException("No native vault clock");
+                        Class db = Class.forName("org.dsi.ifc.persistence.DSIPersistence");
+                        db.getMethod("flushSQLDatabase", new Class[0])
+                            .invoke(persistenceService, new Object[0]);
+                        System.out.println("TS-VAULT-FLUSH");
+                    } catch (Exception error) {
+                        System.out.println("TS-VAULT-ERROR");
+                        error.printStackTrace();
+                    }
+                } else if (code > 0 && code < 1000) key(update, panel, valid, code);
                 if (!input.delete()) throw new IllegalStateException("Cannot clear key file");
             }
         }
@@ -287,6 +328,24 @@ public final class TechnisatDsi extends Thread implements InvocationHandler {
     }
 
     public Object invoke(Object instance, Method method, Object[] args) throws Throwable {
+        // Submit the original bytes once, in order, on the ASL thread.
+        // This wait yields J9 to its other tasks during a vault copy.
+        if (vaultClock && "writeBuffer".equals(method.getName())) {
+            int ns = ((Integer)args[0]).intValue();
+            long key = ((Long)args[1]).longValue();
+            if ((ns == 5011 && key == 200L) || (ns == 5052 && key == 0x101000000L)) {
+                int polls = 0;
+                while (polls < 80 && vaultBusy() != 0) {
+                    Thread.sleep(10);
+                    ++polls;
+                }
+                if (polls == 80 && vaultBusy() != 0) System.out.println("TS-VAULT-TIMEOUT");
+                if (polls > 0) {
+                    StringBuffer msg = new StringBuffer("TS-VAULT-WAIT ");
+                    System.out.println(msg.append(ns).append(" ").append(polls).toString());
+                }
+            }
+        }
         // Forward before replying so the DSI proxy can match the pending key.
         Object answer = method.invoke(persistenceProxy, args);
         // WORKUNIT_BAP_PQ waits on namespace 5012, key 2000 before the
@@ -295,6 +354,9 @@ public final class TechnisatDsi extends Thread implements InvocationHandler {
             readIntReply.invoke(persistenceListener, new Object[]{args[0], args[1], new Integer(0), missingKey});
         } else if ("readBuffer".equals(method.getName())) {
             int ns = ((Integer)args[0]).intValue();
+            // The forwarded AM/FM read has a real PersMaster reply on J5.
+            // Racing it with INVALID_KEY can select the default FM station.
+            if (nativeJ5 && ns == 5052) return answer;
             long key = ((Long)args[1]).longValue();
             byte[] raw = null;
             for (int r = 0; r < records.length; ++r)

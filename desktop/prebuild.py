@@ -43,6 +43,8 @@ def artifacts(directory):
         yield 'java/' + name + '.class', data
     for name in ('labkey', 'labwait', 'labclose'):
         yield 'arm/' + name, storage.guest_client(directory, BASE, name)
+    from shims.technisat import vault_clock
+    yield 'arm/pqclock.so', vault_clock()
     yield 'arm/pixmap', pixmap(directory)
     yield 'arm/screen-sw.so', storage.screen_probe(directory, BASE)
     for platform in ('delphi', 'technisat', 'harman', 'audi'):

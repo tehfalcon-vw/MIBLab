@@ -6,6 +6,44 @@
 #if LAB_AUDI
 #include "audi_input.h"
 #endif
+#if LAB_GL_ONLY
+#include <stdbool.h>
+#include "../pq_events.h"
+
+// A quit request is polled by the regular guest input loop. Leave it
+// queued while the native radio is still writing the selected station.
+// No foreground input or watchdog handler blocks inside this callback.
+static bool pq_defer_quit(void) {
+  if (!events)
+    event_init();
+  if (!events || !events[RADIO_CHECKPOINT] || !events[RADIO_PENDING])
+    return false;
+  int marker = open("../pq-radio-saving", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+  if (marker >= 0) {
+    close(marker);
+    fprintf(calls, "PQ waiting for radio save tick=%u\n", events[M3_TICKS]);
+    fflush(calls);
+  }
+  return true;
+}
+
+// PersMaster normally flushes every 5 seconds. With no motor state,
+// after a ten minute cold-start window only its 764 s timer remains.
+// Ask J9 for a normal DSI flush only on a pending quit with a stale
+// clock. It must still complete in the guest and pass the disk checks.
+static unsigned pq_drain_radio(void) {
+  static unsigned requested, attempts;
+  unsigned epoch = events[VAULT_EPOCH], now = events[M3_TICKS];
+  if (!epoch || events[VAULT_BUSY] || now - epoch < 12000 ||
+      (requested && now - requested < 12000) || attempts >= 4)
+    return 0;
+  requested = now;
+  ++attempts;
+  fprintf(calls, "PQ request DSI flush tick=%u epoch=%u\n", now, epoch);
+  fflush(calls);
+  return 96; // 97 indicates a failed touch packet in labkey.c
+}
+#endif
 static unsigned nextkey(unsigned sp) {
   static int ready;
   if (!ready) {
@@ -41,10 +79,14 @@ static unsigned nextkey(unsigned sp) {
                   ? read(fd, buf, sizeof(buf))
                   : -1;
   close(fd);
-  if (unlink("../key.txt") != 0)
-    return 0;
   if (n > 0 && buf[n - 1] == '\n')
     n--;
+#if LAB_GL_ONLY
+  if (n == 4 && !memcmp(buf, "quit", 4) && pq_defer_quit())
+    return pq_drain_radio();
+#endif
+  if (unlink("../key.txt") != 0)
+    return 0;
   unsigned key = 0;
   if (n == 17 && (buf[0] == 'T' || buf[0] == 'H')) {
     unsigned point[4] = {0};

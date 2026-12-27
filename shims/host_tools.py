@@ -22,12 +22,19 @@ def session_expired(folder, started):
         return False
     import time
     stop = folder/'closing'
-    # The input plugin removes live.ready on quit, before QNX4 is flushed.
+    # The input plugin removes live.ready on quit, before unmount.
     # Once closing starts only the shutdown deadline applies.
     if stop.exists():
-        if time.time()-stop.stat().st_mtime <= 90:
+        # An early Nav station change can precede J9's first native
+        # persistence batch by 55,000 J5 ticks. Only a deferred quit
+        # gets extra time. Never publish a partial profile on timeout.
+        radio = (folder/'pq-radio-saving').is_file()
+        if time.time()-stop.stat().st_mtime <= (180 if radio else 90):
             return False
-        print('Guest shutdown timed out. Retaining previous checkpoint.', flush=True)
+        if radio and (folder/'live.ready').exists():
+            print('Native radio save timed out. Retaining previous checkpoint.', flush=True)
+        else:
+            print('Guest shutdown timed out. Retaining previous checkpoint.', flush=True)
         return True
     if time.monotonic()-started > 300 and not all((folder/item).exists() for item in ('live.ready','live.png')):
         print('No interactive display after five minutes. Try restoring default coding.', flush=True)
