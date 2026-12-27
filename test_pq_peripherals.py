@@ -894,6 +894,77 @@ umount() { n=$((n+1)); test "$n" -gt "$limit"; }
             self.assertEqual(split(mismatch), mismatch)
         self.assertEqual(split(samples), samples)
 
+    def test_pq_clock_feedback(self):
+        import runpy
+        check = runpy.run_path(str(Path(__file__).parent / 'scripts/check-pq-desktop.py'))['rtc_errors']
+        given = 'PQ-RTC-SET 1709210096 1709210101 1709210102\r\n'
+        warning = 'WatchdogManager detected a semaphore sleep bigger than expired time'
+        self.assertFalse(check(given, ''))
+        self.assertFalse(check('PQ-RTC-PRESERVED 1709210096 1709210097\n', ''))
+        self.assertTrue(check(given, warning))
+        for invalid in ('', 'PQ-RTC-FAILED\n', given * 2, given.replace('0102', '0104'),
+                        given.replace('1709210102', '1356998400'),
+                        given.replace('0096 ', '0001 '), given.rstrip() + 'garbage',
+                        given + warning):
+            with self.subTest(invalid=invalid):
+                self.assertTrue(check(invalid, ''))
+
+    def test_pq_clock_runs_in_guest_as_each_clock_starts(self):
+        from shims.technisat import rtc_start
+        # Empty PATH and stand-in shell functions keep date and on in memory.
+        program = rtc_start(1709210096).decode()
+        self.assertEqual(program.count('202402291234.56'), 1)
+        self.assertNotIn('@', program)
+        for stamp in (0, 1356998400, 1 << 31):
+            self.assertEqual(rtc_start(stamp), b'echo PQ-RTC-INVALID-HOST\n')
+        functions = """
+waitfor() { test "$1" = /net/J5/bin/date; }
+date() {
+    test "$1" = -u || return 1
+    case "$2" in
+        -t) echo "$localtime" ;;
+        202402291234.57) localtime=1709210097 ;;
+        202402291234.59) localtime=1709210099 ;;
+        *) return 1 ;;
+    esac
+}
+on() {
+    test "$1 $2 $3 $4" = "-f J5 /bin/date -u" || return 1
+    case "$5" in
+        -t) echo "$remote" ;;
+        202402291234.56) test "$remote" != 1356998499 || return 1; remote=1709210097 ;;
+        '+%Y%m%d%H%M.%S')
+            case "$remote" in
+                1709210097) echo 202402291234.57 ;;
+                1709210099) echo 202402291234.59 ;;
+                *) return 1 ;;
+            esac ;;
+        *) return 1 ;;
+    esac
+}
+sleep() {
+    test "$1" = 1 || exit 1
+    if test "$localtime" = 62; then
+        test "$remote" = 1709210097 || exit 1
+        localtime=1356998400
+    fi
+}
+"""
+        for localtime, remote, marker in (
+                (62, 1356998404, 'SET 1709210096 1709210097 1709210097'),
+                (1356998431, 1356998434, 'SET 1709210096 1709210097 1709210097'),
+                (1709210098, 1709210099, 'PRESERVED 1709210098 1709210099'),
+                (1356998402, 1709210099, 'PRESERVED 1709210099 1709210099'),
+                (1709210096, 1356998401, 'SET 1709210096 1709210096 1709210097'),
+                (1356998401, 1356998499, 'FAILED'), (0, 0, 'FAILED')):
+            with self.subTest(localtime=localtime, remote=remote):
+                result = subprocess.run(['/bin/sh', '-c', functions + program + 'wait'],
+                                        env={'PATH': '/dev/null', 'localtime': str(localtime),
+                                             'remote': str(remote)}, timeout=3, text=True,
+                                        capture_output=True, check=True)
+                self.assertEqual(result.stdout.strip(), 'PQ-RTC-' + marker)
+                self.assertEqual(result.stderr, '')
+
     def test_vault_evidence(self):
         import runpy
         check = runpy.run_path(str(Path(__file__).parent / 'scripts/check-pq-desktop.py'))['vault_errors']

@@ -137,6 +137,30 @@ def separate_shutdown_markers(imx):
                   r'(?=PQ-(?:VAULT|RADIO)-PRESENT$)', '', imx, flags=re.M)
 
 
+def rtc_errors(imx, board):
+    # A successful date command alone doesn't prove both QNX clocks moved.
+    stamps = re.findall(r'^PQ-RTC-([^\n\r]+)\r?$', imx, re.M)
+    if len(stamps) != 1:
+        return ['missing or duplicate PQ clock readback']
+    jump = 'WatchdogManager detected a semaphore sleep bigger than expired time'
+    for unit, log in [('i.MX6', imx), ('J5', board)]:
+        if jump in log:
+            return [f'clock changed during a {unit} watchdog wait']
+    match = re.fullmatch(r'(SET (\d+)|PRESERVED) (\d+) (\d+)', stamps[0])
+    if not match:
+        return ['incomplete PQ clock setup']
+    host, local, remote = (int(v) if v else None for v in match.groups()[1:])
+    if not 1356998520 <= min(local, remote) <= max(local, remote) <= 0x7fffffff:
+        return ['PQ clock outside the supported UTC range']
+    if abs(local - remote) > 2:
+        return ['J5 and i.MX6 clocks disagree at boot']
+    # Qnet can take several seconds to deliver the initial J5 time.
+    if host is not None and not (1356998520 <= host <= min(local, remote)
+                                 and max(local, remote) <= host + 30):
+        return ['PQ clock readback does not match the boot timestamp']
+    return []
+
+
 def vault_errors(board, imx, restored=False):
     imx = separate_shutdown_markers(imx)
     errors = []
@@ -829,6 +853,8 @@ def check(folder, extended=False, peripherals=False, restored=False, radio_cycle
     ticks = max(map(int, re.findall(r'M3-1 slice (\d+) pc', board)), default=0)
     errors = validate(board, ticks) + validate_dsp(board, ticks)
     errors += validate_services(board, imx, *map(int, match.groups()[4:]))
+    if '/proc/boot/tsd.lab J5 and i.MX6 RTC' in shims:
+        errors += rtc_errors(imx, board)
     if not native_audio:
         errors += radio_startup_errors(imx)
     if factory:

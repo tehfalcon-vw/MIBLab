@@ -126,6 +126,33 @@ class TechnisatTest(unittest.TestCase):
             technisat.hmi_status(text,checks)
             self.assertEqual(checks['mibmain'],expected)
 
+    def test_bmp_row_next_to_startup_exception(self):
+        header = bytearray(54)
+        header[:2] = b'BM'
+        struct.pack_into('<IIiiHH', header, 10, 54, 40, 64, -1, 1, 32)
+        image = header + bytes(range(256))
+        payload = zlib.compress(image).hex()
+        rows = ['BMP ' + payload[i:i+256] for i in range(0, len(payload), 256)]
+        trace = ('java.lang.Exception: (SOUTHSIDE)Domain timeout(s) for: '
+                 '13[DOMAINID_STARTUP_DOMAIN_POST] (state: 8),\n'
+                 '\tat de.vw.mib.asl.framework.internal.startupv7r.operation.'
+                 'StartDomainsOperation.handleTimeout(Unknown Source)')
+        rows[0] += trace
+        text = ('boot\nBMP-BEGIN /dev/screen/0/win-0/win-0-2.bmp\n'
+                + '\n'.join(rows) + '\nBMP-END\n')
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            name = 'win-0-2.bmp'
+            self.assertIn(name, technisat.extract_frames(path, text))
+            self.assertEqual((path/name).read_bytes(), image)
+            for broken in (text.replace(trace, 'unknown'),
+                           text.replace('\tat de.vw.mib.', '\tat unrelated.'),
+                           text.replace(trace, '00' + trace),
+                           text.replace(rows[0], rows[0][:258] + trace),
+                           text.replace(rows[0][:6], 'BMP 00', 1),
+                           text.replace('BMP-END', 'BMP-EN')):
+                self.assertFalse(technisat.extract_frames(path, broken))
+
     def test_bmp_capture(self):
         header=bytearray(54)
         header[:2]=b'BM'

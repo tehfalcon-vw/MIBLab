@@ -233,6 +233,18 @@ Both selected 88,300,000 Hz. The firmware appended candidates 3 and 5 (88.1 and 
 
 The extended checker pairs each FM tune command on 0x61 and 0x63 with its own `SetNewQuality` timing record before the next command on that receiver. The initial 107.9 MHz setup after reset or AM is separate. A 107.9 visit while scanning FM requires a result. A duplicate, an out-of-order result, an unconfirmed final tune or a missing result fails the check. The two receivers may tune concurrently. Elapsed time and ordering use the 32-bit J5 tick counter across wrap.
 
+### AM scan history after Restart
+
+On P0478T Plus, the first AM pass after a restart considered all 119 channels but sent only 72 to the background receiver. J5 Radio read the previous observations from `/tsd/var/radio/LearnMemoryAm.bin` on QNX6. Both boots started at midnight UTC on 1 January 2013. The first saved observation appeared to be just 1,788 ms old. The stock scan discarded 47 observations within its 120-second window.
+
+The [desktop launch shim](shims/technisat.py) samples UTC once when preparing the guest. A background task in `/proc/boot/tsd.lab` waits for Qnet and sets J5 with the stock QNX `on -f J5 /bin/date`. When ClockManagerIMX6 receives its initial value, the task reads the current time from J5 and sets the i.MX6 clock. Each write is conditional on that clock showing the first two minutes of the 2013 fallback. A later clock is left alone. There is no recurring host correction or change to the saved radio records.
+
+Check `shims.json` for the RTC entry and `console.txt` for `PQ-RTC-SET` followed by the boot, i.MX6 and J5 UTC seconds. `PQ-RTC-PRESERVED` means J5 already had a clock. The [desktop checker](scripts/check-pq-desktop.py) requires the two readbacks to agree within two seconds. On a seeded boot both must be within 30 seconds of the supplied UTC. Both logs are checked for a clock jump during a watchdog wait. Waiting for i.MX6 before setting J5 had caused five such warnings on each fresh profile.
+
+For a regression test, use `--extended --band-cycle --hold-fm` on each variant. With 88.3 MHz selected, private diagnostic runs on Nav and Plus each matched 119 AM list entries to 119 driver requests and 119 tuner commands from 530 through 1710 kHz. The release checker still requires full channel coverage.
+
+An experimental McSPI peer on the M3 delivered power-controller clock replies to J5. It also brought up PersMaster before the remote profile was ready. The test unit selected 540 instead of 1170 kHz and stopped renewing its watchdog. That peer is excluded from the desktop board.
+
 ### Verified desktop runs
 
 The table records the earlier native-audio endurance baseline, before the additional AM timing and shutdown checks. Each row combines a cold boot and a restart of one P0478T variant with the desktop defaults, using fresh test profiles. Watchdog totals compare the J5 acceptance sequence with replies issued by i.MX6. Wait counts cover AudioOut, AudioAmpOut and AudioMost together. Each sweep is a pair of complete background FM and AM scans. Peak FM time covers only the background worker.
@@ -707,6 +719,8 @@ Wait for `Saved QNX4` and the process exit. Relaunch with the same variant and p
 Read summary.json and follow the filenames under `events`. For each input, the lab checks that MIBMain logged the expected ContextChangeEvent after that input and that a subsequent EGL swap before the next input contains the expected menu tiles or FM controls. These checks compare SHA-256 digests of regions from reviewed 800 × 480 frames. They omit the changing clock. Both menu transitions and the radio transition are required in automated runs. The original guest draws the frames. The QEMU plugin sends GLES calls to ANGLE and SwiftShader on the host and records the readback as `frame-*.png`. No reference pixels are sent to the renderer. Compact storage keeps each PNG and releases its temporary RGBA file only after checking that the saved PNG decompresses to the exact original rows.
 
 Inspect console.txt for logs, calls.log for EGL swaps and UART byte offsets, and shims.json for the changes used in this run. The `win-*.bmp` files are separate QNX Screen server buffers. They stay black because the HMI uses the software GL surface. The TechnisatFrame class in shims/guest/LabCheck.java reads them via /dev/screen and transfers zlib data over UART. Neither process listings nor these server buffers establish visual success.
+
+The frame collector shares the serial console with J9. On Nav a startup-domain exception followed the last hex digit of a full 128-byte BMP row on the same line. [The collector](technisat.py) now separates that suffix only when the next line starts a VW Java stack trace. It still requires a complete zlib stream, its checksum, a valid bitmap layout and the closing marker. A replay across 288 local consoles preserved the hashes of all 1,744 previously decoded images and recovered two missing Screen buffers. This host check leaves the console unchanged.
 
 The [ts-banner patch](patches/ts-banner.json) changes one launcher message before the RAM-only startup wrapper is added. The cycle checks its output and the original, patched and reset image digests. A customization which intentionally changes the checked menu or FM regions requires reviewing its frames and providing corresponding test expectations.
 

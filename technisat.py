@@ -11,7 +11,7 @@ from pathlib import Path
 from boot import QEMU,digest,HERE,WORK
 from miblab import check_network,members
 from formats import ifs
-from shims.technisat import prepare,local_root,local_services,dsi_launcher
+from shims.technisat import prepare,local_root,local_services,dsi_launcher,rtc_start
 from cycle import write
 
 HASHES={
@@ -186,7 +186,8 @@ waitfor /dev/socket 4
 mount -Tio-pkt devn-tsd-imx6.so
 /usr/sbin/gns -s
 /bin/ksh /sbin/startup_qnet
-ls /net""").replace(b' -standalone ',b' -main=10.200.1.2 -swdlfile=/tsd/etc/system/swdl/cpu_swdl.conf ')
+ls /net
+"""+rtc_start()).replace(b' -standalone ',b' -main=10.200.1.2 -swdlfile=/tsd/etc/system/swdl/cpu_swdl.conf ')
 
 
 def probe(v,hmi_mode=False,*,result=None,overlay=None,profile_name=None,install=None):
@@ -348,6 +349,7 @@ if test -s /tsd/var/radio/LearnMemoryAm.bin; then echo PQ-RADIO-PRESENT; fi
             changes['/labgl/labwait and ts.dylib']='Wait for native DSI, MCP and HMI mount before launching J9. Earlier launch timed out in DSI.'
             changes['/tsd/var/persistence']='Expose the factory QNX6 data partition over Qnet before J5e.PersMaster opens /net/imx6/tsd/var/persistence/.persistence.vault. Missing storage caused repeated eMMC flush failures.'
             changes['/tsd/var/radio']='Map J5 Radio station data to the matching i.MX6 profile. The stock /cpu link resolves to /net/imx6 and LearnMemoryAm.bin needs a writable parent.'
+            changes['/proc/boot/tsd.lab J5 and i.MX6 RTC']='Use stock /bin/date over Qnet to seed the J5 fallback clock from the boot UTC, then sync the i.MX6 fallback from J5. Without a battery clock, Radio treats saved AM observations as new on restart.'
             changes['/tsd/var/root']='Volatile reset counters because J5 storage is session-local.'
         else:
             changes['/sbin/io-pkt-v6-hc']='Guest-only loopback for ComMgr after socket failed. No hardware driver, Qnet, external NIC or host service.'
@@ -637,6 +639,12 @@ def extract_frames(result,text):
     record = r'(?:BMP (?:[a-f0-9]{2}){1,128}|BMP-END|BMP-BEGIN /dev/screen/0/win-\d+/win-\d+-\d+\.bmp)'
     text = re.sub('^(' + record + ')' + J9_LOG + r'[^\n]*$', r'\1', text, flags=re.M)
     text = re.sub('^' + J9_LOG + r'[^\n]*?(' + record + r')$', r'\1', text, flags=re.M)
+    # The next println after a startup-domain ERROR can be the exception
+    # itself. LabCheck writes 128 bytes per full row. Only separate a whole
+    # row followed by the exception and its stack, then check zlib and BMP.
+    text = re.sub(r'^(BMP [a-f0-9]{256})java\.lang\.Exception: \(SOUTHSIDE\)'
+                  r'Domain timeout\(s\) for: [^\n]+(?=\n\tat de\.vw\.mib\.)',
+                  r'\1', text, flags=re.M)
     for part in text.split('\nBMP-BEGIN ')[1:]:
         name,_,body=part.partition('\n')
         block,done,_=(body+'\n').partition('\nBMP-END\n')

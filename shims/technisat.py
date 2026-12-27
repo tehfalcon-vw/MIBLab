@@ -112,6 +112,50 @@ def local_services(body,v,native=False):
     return services+b'\nservice dsi.picturestore\n   requires dsi.media\n   autostart yes\n'
 
 
+def rtc_start(utc=None):
+    """Seed only the unprovisioned P0478T clock, as each QNX clock starts."""
+    import time
+    epoch = int(time.time()) if utc is None else int(utc)
+    # Keep 32-bit QNX time_t in range, including the readback window.
+    if not 1356998520 <= epoch <= 0x7fffffff - 30:
+        return b'echo PQ-RTC-INVALID-HOST\n'
+    stamp = time.strftime('%Y%m%d%H%M.%S', time.gmtime(epoch))
+    # J5 starts at midnight UTC on 1 January 2013. ClockManagerIMX6
+    # receives that same initial value later. Waiting for both before
+    # setting J5 caused a wall-clock jump during its first watchdog wait.
+    return b"""(
+    waitfor /net/J5/bin/date 15 || { echo PQ-RTC-UNAVAILABLE; exit 1; }
+    left=16
+    result=
+    while test "$left" -gt 0; do
+        if test -z "$result"; then
+            j5=$(on -f J5 /bin/date -u -t) || break
+            if test "$j5" -ge 1356998520; then
+                result=PQ-RTC-PRESERVED
+            elif test "$j5" -ge 1356998400; then
+                on -f J5 /bin/date -u @STAMP@ >/dev/null || break
+                result='PQ-RTC-SET @UTC@'
+            fi
+        fi
+        imx=$(date -u -t) || break
+        if test -n "$result" && test "$imx" -ge 1356998400; then
+            if test "$imx" -lt 1356998520; then
+                peer=$(on -f J5 /bin/date -u '+%Y%m%d%H%M.%S') || break
+                date -u "$peer" >/dev/null || break
+                imx=$(date -u -t) || break
+            fi
+            j5=$(on -f J5 /bin/date -u -t) || break
+            echo "$result" "$imx" "$j5"
+            exit 0
+        fi
+        left=$((left - 1))
+        sleep 1
+    done
+    echo PQ-RTC-FAILED
+) &
+""".replace(b'@STAMP@', stamp.encode()).replace(b'@UTC@', str(epoch).encode())
+
+
 def dsi_launcher(body):
     entry=b' de.vw.mib.MIBMain'
     if body.count(entry)!=1: raise ValueError('Unknown MIBMain entry')

@@ -1184,11 +1184,17 @@ int main(void) {
 class DesktopIntegration(unittest.TestCase):
     def test_native_launcher(self):
         from technisat import HERE, native_launcher
+        from unittest.mock import patch
         source = (HERE/'shims/guest/technisat.sh').read_bytes()
-        script = native_launcher(source)
+        with patch('time.time', return_value=1709210096):
+            script = native_launcher(source)
         self.assertEqual(script.count(b'. /labfs/mount.sh'), 1)
         self.assertLess(script.index(b'. /labfs/mount.sh'), script.index(b'vault=/tsd/var/persistence'))
         self.assertLess(script.index(b'PQ-VAULT-RESTORED'), script.index(b'startup_qnet'))
+        self.assertLess(script.index(b'startup_qnet'), script.index(b'PQ-RTC-SET'))
+        self.assertLess(script.index(b'PQ-RTC-SET'), script.index(b'-main=10.200.1.2'))
+        self.assertIn(b') &\n', script[script.index(b'PQ-RTC-SET'):script.index(b'-main=10.200.1.2')])
+        self.assertNotIn(b'@STAMP@', script)
         self.assertNotIn(b'-standalone', script)
         self.assertNotIn(b'labj5.so', script)
         self.assertLess(script.index(b'startup_qnet'), script.index(b'-main=10.200.1.2'))
